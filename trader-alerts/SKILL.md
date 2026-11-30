@@ -81,7 +81,9 @@ carry the plan's date, so yesterday's stop never rings today.
   the one that counts. Each price in `trader/prices.json` keeps its quote
   time, and trader-risk only uses one under 15 minutes old.
 - If Yahoo is down, read the price from Kite (`get_ltp` or `get_quotes`, read
-  only) and write it into `trader/prices.json` as
+  only) or from NSE's official MCP server (`cm_get_stock_quote`, if connected:
+  `https://mcp.nseindia.in/cmmkt/mcp`, no key) and write it into
+  `trader/prices.json` as
   `{"as_of": "...Z", "prices": {"RELIANCE": 1402.60}}`.
 
 ## The NSE clock

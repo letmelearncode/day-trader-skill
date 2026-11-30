@@ -1,7 +1,7 @@
 {
   "name": "day-trader-skill-nse",
   "description": "11 Claude skills for day trading on India's NSE: scan thousands of charts, track breaking news, time every entry and exit, and replay every outcome before you risk a rupee.",
-  "version": "2.0.0-nse.2",
+  "version": "2.0.0-nse.3",
   "author": {
     "name": "letmelearncode (NSE port of Jake Schincariol's day-trader-skill)",
     "url": "https://github.com/letmelearncode"

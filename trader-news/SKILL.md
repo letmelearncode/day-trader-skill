@@ -40,12 +40,18 @@ python3 "${CLAUDE_SKILL_DIR}/news.py" --no-nse --json              # headlines o
 | `trader/portfolio.json` | what you hold (trader-broker records fills there) |
 | `trader/universe.txt` | company names for the headline search (`scan.py universe` writes it) |
 | Google News RSS, India edition | `https://news.google.com/rss/search?q="Reliance Industries"+when:2d&hl=en-IN&gl=IN&ceid=IN:en`, searched by company name (by `"SYMBOL" NSE` when no name is known) |
-| NSE corporate announcements | `https://www.nseindia.com/api/corporate-announcements?index=equities&symbol=RELIANCE`. NSE wants a browser-like visit to its home page first (the tool does it) and sometimes refuses scripts anyway; then it says so and the headlines still run |
+| NSE corporate announcements | `https://www.nseindia.in/api/corporate-announcements?index=equities&symbol=RELIANCE` (NSE moved its site to nseindia.in; nseindia.com is tried too). NSE sits behind bot protection, so the tool visits NSE's pages first for cookies, sends browser headers, and if Python is refused tries the computer's `curl`. The company name in the announcements also names the headline search. If every way is refused it says so, lists each attempt, and the headlines still run |
 | Yahoo Finance chart endpoint | `<SYMBOL>.NS`: the last price against yesterday's close (unofficial, can lag) |
 | `trader/state/news.json` | what has been shown (kept 30 days) |
 
 ## The rules
 
+- **Never guess the company behind a symbol.** Symbols are short and
+  ambiguous (JPL is Jio Platforms Limited). The tool takes the name from
+  NSE's announcements, from `trader/universe.txt`, or from the watchlist. If
+  none of those has it, say the name is unknown, or look it up with the NSE
+  MCP's `search_symbols` (see below), before judging whether a headline is
+  about the stock.
 - **Headlines are leads, not facts.** Before telling the user something
   happened, open the story or the filing and read it. Quote the source and
   link it. Never summarise a paywalled story you could not read: say so.
@@ -82,6 +88,23 @@ python3 "${CLAUDE_SKILL_DIR}/news.py" --no-nse --json              # headlines o
 
 During the session: `/loop 15m /trader-news`, or a scheduled task each
 morning before the 9:15 open.
+
+## When NSE refuses
+
+The note lists every attempt (`www.nseindia.in`, `www.nseindia.com`, each by
+Python and by curl). Then: open the announcements page
+(`https://www.nseindia.in/companies-listing/corporate-filings-announcements`)
+in a browser and read it there, or save the JSON from the API link in the
+browser as `announcements-SYMBOL.json` in a folder and run
+`news.py --offline FOLDER`. Say plainly that the filings were not checked:
+it is a blind spot, not "no news".
+
+NSE's official MCP server (`https://mcp.nseindia.in/cmmkt/mcp`, live market
+data, and `https://mcp.nseindia.in/bhavcopy/cm/mcp`, end-of-day data; no
+key) has live quotes, top movers and symbol search, but no corporate
+announcements, so it does not replace this feed. If it is connected, use
+`cm_get_stock_quote` for an official price and `search_symbols` to confirm
+which company a symbol is.
 
 ## Example: RELIANCE, Monday 30 Nov 2026
 

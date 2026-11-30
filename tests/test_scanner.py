@@ -724,5 +724,31 @@ class LiquidUniverse(unittest.TestCase):
         self.assertIn("no symbols", err)
 
 
+class NseArchives(unittest.TestCase):
+    def test_hosts_then_curl(self):
+        t = tempfile.mkdtemp()
+        try:
+            curl = os.path.join(t, "curl")
+            with open(curl, "w") as fh:
+                fh.write("#!/bin/sh\nprintf 'SYMBOL,NAME OF COMPANY, SERIES\\nINFY,Infosys Limited,EQ\\n'\n")
+            os.chmod(curl, 0o755)
+            seen = []
+
+            def refuse(req, timeout=None):
+                seen.append(req.full_url)
+                raise urllib.error.HTTPError(req.full_url, 403, "Forbidden", {}, None)
+            old = scan.urllib.request.urlopen
+            scan.urllib.request.urlopen = refuse
+            try:
+                text = scan.fetch_nse_csv(scan.EQUITY_URL, "EQUITY_L.csv", curl=curl)
+            finally:
+                scan.urllib.request.urlopen = old
+            self.assertIn("INFY,Infosys Limited,EQ", text)
+            self.assertEqual(seen, ["https://nsearchives.nseindia.in/content/equities/EQUITY_L.csv",
+                                    "https://nsearchives.nseindia.com/content/equities/EQUITY_L.csv"])
+        finally:
+            shutil.rmtree(t)
+
+
 if __name__ == "__main__":
     unittest.main()

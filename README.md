@@ -95,6 +95,21 @@ the data.
   log in each morning.
 - `trader-broker/claude_desktop_config.example.json` has both blocks.
 
+## NSE's official MCP server (optional)
+
+NSE runs its own MCP servers, no key needed: live market data at
+`https://mcp.nseindia.in/cmmkt/mcp` (quotes, top movers, symbol search) and
+end-of-day data at `https://mcp.nseindia.in/bhavcopy/cm/mcp` (daily history,
+corporate actions). They are a good companion to this pack: an official live
+quote when Yahoo lags, and a way to confirm which company a symbol is. They
+have no corporate announcements, bulk or block deals, or intraday bars, so
+the pack's own tools still fetch those. In Claude Code:
+
+```
+claude mcp add --transport http nse-market https://mcp.nseindia.in/cmmkt/mcp
+claude mcp add --transport http nse-bhavcopy https://mcp.nseindia.in/bhavcopy/cm/mcp
+```
+
 ## The eleven
 
 | command | job | what it does |
@@ -230,8 +245,10 @@ the loss at the stop price plus estimated charges.
 **The data is free and unofficial.** Yahoo Finance's endpoints are not an
 official API: they can lag, change or rate-limit you, and Yahoo's NSE bars
 have quirks (a 9:15 bar with zero volume, stubs after 3:15). NSE's website
-sometimes refuses scripts; the tools then say so, and you can save the page
-from your browser and pass it with `--offline`. Check anything that matters
+sits behind bot protection and moved its site to nseindia.in in 2026: the
+tools try nseindia.in and nseindia.com, by Python and then by your
+computer's `curl`. If NSE still refuses, they say so, and you can save the
+page from your browser and pass it with `--offline`. Check anything that matters
 against Kite before you act on it.
 
 **The holiday list is for 2026.** NSE publishes next year's list in

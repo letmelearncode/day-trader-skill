@@ -22,10 +22,13 @@ Sources, one request each per symbol:
     https://news.google.com/rss/search?q="<Company name>"+when:2d&hl=en-IN&gl=IN&ceid=IN:en
   - NSE corporate announcements (board meetings, results, ratings, deals,
     director changes: what a listed company must tell the exchange):
-    https://www.nseindia.com/api/corporate-announcements?index=equities&symbol=<SYMBOL>
-    NSE wants a browser-like visit first (it sets cookies on its home page);
-    the tool does that. NSE sometimes refuses scripts anyway; then the tool
-    says so and the headlines still run.
+    https://www.nseindia.in/api/corporate-announcements?index=equities&symbol=<SYMBOL>
+    (NSE moved its site to nseindia.in; nseindia.com is tried too). NSE sits
+    behind bot protection: the tool visits the announcements page first for
+    its cookies, sends browser headers, and if Python is refused tries the
+    computer's curl. If every way is refused it says so and the headlines
+    still run. The company name in the announcements also names the
+    headline search when no name is known.
   - The move: Yahoo Finance's chart endpoint for <SYMBOL>.NS (unofficial, can
     lag), the last price against yesterday's close:
     https://query2.finance.yahoo.com/v8/finance/chart/<SYMBOL>.NS?range=1d&interval=5m
@@ -49,7 +52,10 @@ import json
 import math
 import os
 import re
+import shutil
+import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -59,8 +65,8 @@ import xml.etree.ElementTree as ET
 IST = _dt.timedelta(hours=5, minutes=30)  # India Standard Time, UTC+5:30
 GNEWS = "https://news.google.com/rss/search?q=%s&hl=en-IN&gl=IN&ceid=IN:en"
 CHART = "https://%s.finance.yahoo.com/v8/finance/chart/%s?range=1d&interval=5m"
-NSE_HOME = "https://www.nseindia.com/"
-NSE_ANN = "https://www.nseindia.com/api/corporate-announcements?index=equities&symbol=%s"
+NSE_ANN = "/api/corporate-announcements?index=equities&symbol=%s"   # on www.nseindia.in (or .com)
+NSE_ANN_PAGE = "/companies-listing/corporate-filings-announcements"
 BROWSER_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
               "Chrome/126.0 Safari/537.36")
 KEEP_DAYS = 30
@@ -176,12 +182,138 @@ def short_name(name):
 
 # ---------------------------------------------------------------- fetching
 
+# ---------------------------------------------------------------- NSE's website
+
+# NSE moved its website to nseindia.in in 2026 (nseindia.com redirects there); both are tried.
+NSE_HOSTS = ("https://www.nseindia.in", "https://www.nseindia.com")
+ACCEPT_LANGUAGE = "en-IN,en-GB;q=0.9,en;q=0.8"
+
+
+class NseRefused(Exception):
+    pass
+
+
+class NseSession(object):
+    """A browser-like visit to NSE's website, for its JSON API.
+
+    NSE sits behind bot protection: it wants a first visit to a page (which sets cookies),
+    then the API call with those cookies and browser headers. It tries Python's own HTTP on
+    each host, then the computer's curl (some networks let curl through when Python is
+    refused). A reply that is not JSON (an "Access Denied" page) counts as refused."""
+
+    def __init__(self, pause=0.3, curl=None):
+        self.pause = pause
+        self.curl = shutil.which("curl") if curl is None else curl
+        self._openers = {}
+        self._jars = {}
+        self._last = 0.0
+        self.via = None
+
+    def _wait(self):
+        gap = time.time() - self._last
+        if gap < self.pause:
+            time.sleep(self.pause - gap)
+        self._last = time.time()
+
+    @staticmethod
+    def _json(data, url):
+        try:
+            text = data.decode("utf-8") if isinstance(data, bytes) else data
+            return json.loads(text)
+        except (ValueError, UnicodeDecodeError):
+            raise NseRefused("%s: not JSON (NSE refused the script)" % url)
+
+    def _urllib(self, host, path, warm):
+        opener = self._openers.get(host)
+        if opener is None:
+            jar = http.cookiejar.CookieJar()
+            opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+            self._openers[host] = opener
+            for page in ("/", warm) if warm != "/" else ("/",):
+                try:  # the visits only collect cookies; the API call decides
+                    self._get(opener, host + page, {
+                        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                        "Upgrade-Insecure-Requests": "1"})
+                except NseRefused:
+                    pass
+        url = host + path
+        return self._json(self._get(opener, url, {"Accept": "application/json, text/plain, */*",
+                                                  "Referer": host + warm}), url)
+
+    def _get(self, opener, url, headers):
+        self._wait()
+        h = {"User-Agent": BROWSER_UA, "Accept-Language": ACCEPT_LANGUAGE, "Accept-Encoding": "gzip",
+             "Connection": "keep-alive"}
+        h.update(headers)
+        try:
+            with opener.open(urllib.request.Request(url, headers=h), timeout=30) as resp:
+                data = resp.read()
+                if resp.headers.get("Content-Encoding") == "gzip":
+                    data = gzip.decompress(data)
+                return data
+        except urllib.error.HTTPError as exc:
+            raise NseRefused("%s: HTTP %s" % (url, exc.code))
+        except (urllib.error.URLError, OSError) as exc:
+            raise NseRefused("%s: %s" % (url, getattr(exc, "reason", exc)))
+
+    def _curl(self, host, path, warm):
+        jar = self._jars.get(host)
+        base = [self.curl, "-sS", "-L", "--compressed", "--max-time", "30", "-A", BROWSER_UA,
+                "-H", "Accept-Language: " + ACCEPT_LANGUAGE]
+        if jar is None:
+            fd, jar = tempfile.mkstemp(prefix="nse-cookies-", suffix=".txt")
+            os.close(fd)
+            self._jars[host] = jar
+            for page in ("/", warm) if warm != "/" else ("/",):
+                self._wait()
+                try:
+                    subprocess.run(base + ["-c", jar, "-b", jar, "-o", os.devnull, "-H",
+                                           "Accept: text/html,application/xhtml+xml,*/*;q=0.8", host + page],
+                                   capture_output=True, timeout=40)
+                except (OSError, subprocess.SubprocessError):
+                    pass
+        url = host + path
+        self._wait()
+        try:
+            r = subprocess.run(base + ["-c", jar, "-b", jar, "-H", "Accept: application/json, text/plain, */*",
+                                       "-H", "Referer: " + host + warm, url], capture_output=True, timeout=40)
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise NseRefused("%s via curl: %s" % (url, exc))
+        if r.returncode != 0:
+            raise NseRefused("%s via curl: exit %d %s" % (url, r.returncode,
+                                                          r.stderr.decode("utf-8", "replace").strip()[:80]))
+        return self._json(r.stdout, url + " via curl")
+
+    def get_json(self, path, warm="/"):
+        """GET an /api/... path; returns the parsed JSON or raises NseRefused with every attempt."""
+        tries = []
+        for how in ("urllib", "curl"):
+            if how == "curl" and not self.curl:
+                continue
+            for host in NSE_HOSTS:
+                try:
+                    doc = (self._urllib if how == "urllib" else self._curl)(host, path, warm)
+                    self.via = "%s %s" % (host.split("//")[1], "(curl)" if how == "curl" else "")
+                    return doc
+                except NseRefused as exc:
+                    tries.append(str(exc))
+        raise NseRefused("; ".join(tries))
+
+    def close(self):
+        for jar in self._jars.values():
+            try:
+                os.remove(jar)
+            except OSError:
+                pass
+        self._jars = {}
+
+
 class Fetcher(object):
     def __init__(self, offline=None, pause=0.15):
         self.offline = offline
         self.pause = pause
         self._last = 0.0
-        self._nse = None  # opener with NSE's cookies, made on first use
+        self._nse = None  # NseSession, made on first use
 
     def _open(self, opener, url, headers):
         gap = time.time() - self._last
@@ -211,11 +343,16 @@ class Fetcher(object):
         if not nse:
             return self._open(urllib.request.build_opener(), url, {})
         if self._nse is None:
-            jar = http.cookiejar.CookieJar()
-            self._nse = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
-            self._open(self._nse, NSE_HOME, {"Accept": "text/html"})
-        return self._open(self._nse, url, {"Accept": "application/json", "Referer": NSE_HOME,
-                                           "Accept-Language": "en-IN,en;q=0.9"})
+            self._nse = NseSession(pause=self.pause)
+        try:
+            return json.dumps(self._nse.get_json(url, NSE_ANN_PAGE)).encode("utf-8")
+        except NseRefused as exc:
+            raise NewsError("NSE refused every way in (%s). Open https://www.nseindia.in%s in your "
+                            "browser to read them" % (exc, NSE_ANN_PAGE))
+
+    def close(self):
+        if self._nse is not None:
+            self._nse.close()
 
 
 # ---------------------------------------------------------------- parsing
@@ -303,6 +440,7 @@ def parse_announcements(data, ticker):
                     "source": "NSE filing", "kind": "filing", "form": subject,
                     "ticker": nse_symbol(r.get("symbol") or ticker),
                     "title": "%s told NSE: %s" % (company, subject), "summary": text,
+                    "company": " ".join(str(r.get("sm_name") or "").split()) or None,
                     "important": bool(IMPORTANT_SUBJECTS.search(subject)),
                     "link": r.get("attchmntFile") or "",
                     "time": ist_text_to_utc(r.get("sort_date")) or ist_text_to_utc(r.get("an_dt"))})
@@ -412,23 +550,29 @@ def news_query(sym, name, hours=48):
 
 
 def collect(fetcher, watch, nse=True, hours=48, errors=None):
+    """NSE announcements first (their company name also names the headline search when the
+    symbol has none), then Google News."""
     errors = [] if errors is None else errors
     items = []
+    if nse:
+        for t in sorted(watch):
+            try:
+                data = fetcher.get(NSE_ANN % urllib.parse.quote(t), "announcements-%s.json" % t, nse=True)
+                rows = parse_announcements(data, t)
+                items += rows
+                if not watch.get(t):
+                    named = next((r for r in rows if r.get("company")), None)
+                    if named:
+                        watch[t] = named["company"]
+            except NewsError as exc:
+                if not (fetcher.offline and "no file" in str(exc)):
+                    errors.append("NSE announcements for %s: %s" % (t, exc))
     for t in sorted(watch):
         try:
             items += parse_rss(fetcher.get(GNEWS % news_query(t, watch[t], hours),
                                            "google-%s.xml" % t), t)
         except NewsError as exc:
             errors.append("headlines for %s: %s" % (t, exc))
-    if nse:
-        for t in sorted(watch):
-            try:
-                data = fetcher.get(NSE_ANN % urllib.parse.quote(t), "announcements-%s.json" % t,
-                                   nse=True)
-                items += parse_announcements(data, t)
-            except NewsError as exc:
-                if not (fetcher.offline and "no file" in str(exc)):
-                    errors.append("NSE announcements for %s: %s" % (t, exc))
     return items
 
 
@@ -541,6 +685,7 @@ def main(argv=None):
     items = dedupe(tag(items, watch))
     shown = select(items, state, now, hours=args.hours, show_all=args.all)
     moves = [] if args.no_moves else collect_moves(fetcher, watch, errors)
+    fetcher.close()
     if args.json:
         mv = [dict(m, time=m["time"].isoformat() if m.get("time") else None,
                    moving=abs(m["pct"]) >= args.move_pct) for m in moves]

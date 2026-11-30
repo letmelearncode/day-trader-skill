@@ -25,11 +25,12 @@ circular, in force from 7 Dec 2025):
   - short: institutions' disclosed short sales, the total for the day per stock.
     No names.
 
-Source: https://www.nseindia.com/api/snapshot-capital-market-largedeal
-(NSE wants a browser-like visit to its home page first for cookies; the tool
-does that. NSE sometimes refuses scripts anyway; then save the JSON from your
-browser and pass --offline FILE.) The snapshot covers the latest trading day
-and appears after the close.
+Source: https://www.nseindia.in/api/snapshot-capital-market-largedeal (NSE
+moved its site to nseindia.in; nseindia.com is tried too). NSE sits behind bot
+protection: the tool visits a page first for cookies, sends browser headers,
+and if Python is refused tries the computer's curl. If every way is refused,
+open that link in your browser, save the page and pass --offline FILE. The
+snapshot covers the latest trading day and appears after the close.
 
 State: trader/state/deals.json remembers the rows already shown (30 days).
 Your symbols: trader/watchlist.json hits, trader/plan.json and
@@ -47,13 +48,18 @@ import http.cookiejar
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
+import tempfile
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
 
-NSE_HOME = "https://www.nseindia.com/"
-LARGEDEAL_URL = "https://www.nseindia.com/api/snapshot-capital-market-largedeal"
+LARGEDEAL_PATH = "/api/snapshot-capital-market-largedeal"   # on www.nseindia.in (or .com)
+LARGEDEAL_PAGE = "/market-data/large-deals"
+LARGEDEAL_URL = "https://www.nseindia.in" + LARGEDEAL_PATH
 BROWSER_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
               "Chrome/126.0 Safari/537.36")
 CRORE, LAKH = 1e7, 1e5
@@ -69,6 +75,132 @@ INSTITUTION = re.compile(
 
 class DealsError(Exception):
     pass
+
+
+# ---------------------------------------------------------------- NSE's website
+
+# NSE moved its website to nseindia.in in 2026 (nseindia.com redirects there); both are tried.
+NSE_HOSTS = ("https://www.nseindia.in", "https://www.nseindia.com")
+ACCEPT_LANGUAGE = "en-IN,en-GB;q=0.9,en;q=0.8"
+
+
+class NseRefused(Exception):
+    pass
+
+
+class NseSession(object):
+    """A browser-like visit to NSE's website, for its JSON API.
+
+    NSE sits behind bot protection: it wants a first visit to a page (which sets cookies),
+    then the API call with those cookies and browser headers. It tries Python's own HTTP on
+    each host, then the computer's curl (some networks let curl through when Python is
+    refused). A reply that is not JSON (an "Access Denied" page) counts as refused."""
+
+    def __init__(self, pause=0.3, curl=None):
+        self.pause = pause
+        self.curl = shutil.which("curl") if curl is None else curl
+        self._openers = {}
+        self._jars = {}
+        self._last = 0.0
+        self.via = None
+
+    def _wait(self):
+        gap = time.time() - self._last
+        if gap < self.pause:
+            time.sleep(self.pause - gap)
+        self._last = time.time()
+
+    @staticmethod
+    def _json(data, url):
+        try:
+            text = data.decode("utf-8") if isinstance(data, bytes) else data
+            return json.loads(text)
+        except (ValueError, UnicodeDecodeError):
+            raise NseRefused("%s: not JSON (NSE refused the script)" % url)
+
+    def _urllib(self, host, path, warm):
+        opener = self._openers.get(host)
+        if opener is None:
+            jar = http.cookiejar.CookieJar()
+            opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+            self._openers[host] = opener
+            for page in ("/", warm) if warm != "/" else ("/",):
+                try:  # the visits only collect cookies; the API call decides
+                    self._get(opener, host + page, {
+                        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                        "Upgrade-Insecure-Requests": "1"})
+                except NseRefused:
+                    pass
+        url = host + path
+        return self._json(self._get(opener, url, {"Accept": "application/json, text/plain, */*",
+                                                  "Referer": host + warm}), url)
+
+    def _get(self, opener, url, headers):
+        self._wait()
+        h = {"User-Agent": BROWSER_UA, "Accept-Language": ACCEPT_LANGUAGE, "Accept-Encoding": "gzip",
+             "Connection": "keep-alive"}
+        h.update(headers)
+        try:
+            with opener.open(urllib.request.Request(url, headers=h), timeout=30) as resp:
+                data = resp.read()
+                if resp.headers.get("Content-Encoding") == "gzip":
+                    data = gzip.decompress(data)
+                return data
+        except urllib.error.HTTPError as exc:
+            raise NseRefused("%s: HTTP %s" % (url, exc.code))
+        except (urllib.error.URLError, OSError) as exc:
+            raise NseRefused("%s: %s" % (url, getattr(exc, "reason", exc)))
+
+    def _curl(self, host, path, warm):
+        jar = self._jars.get(host)
+        base = [self.curl, "-sS", "-L", "--compressed", "--max-time", "30", "-A", BROWSER_UA,
+                "-H", "Accept-Language: " + ACCEPT_LANGUAGE]
+        if jar is None:
+            fd, jar = tempfile.mkstemp(prefix="nse-cookies-", suffix=".txt")
+            os.close(fd)
+            self._jars[host] = jar
+            for page in ("/", warm) if warm != "/" else ("/",):
+                self._wait()
+                try:
+                    subprocess.run(base + ["-c", jar, "-b", jar, "-o", os.devnull, "-H",
+                                           "Accept: text/html,application/xhtml+xml,*/*;q=0.8", host + page],
+                                   capture_output=True, timeout=40)
+                except (OSError, subprocess.SubprocessError):
+                    pass
+        url = host + path
+        self._wait()
+        try:
+            r = subprocess.run(base + ["-c", jar, "-b", jar, "-H", "Accept: application/json, text/plain, */*",
+                                       "-H", "Referer: " + host + warm, url], capture_output=True, timeout=40)
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise NseRefused("%s via curl: %s" % (url, exc))
+        if r.returncode != 0:
+            raise NseRefused("%s via curl: exit %d %s" % (url, r.returncode,
+                                                          r.stderr.decode("utf-8", "replace").strip()[:80]))
+        return self._json(r.stdout, url + " via curl")
+
+    def get_json(self, path, warm="/"):
+        """GET an /api/... path; returns the parsed JSON or raises NseRefused with every attempt."""
+        tries = []
+        for how in ("urllib", "curl"):
+            if how == "curl" and not self.curl:
+                continue
+            for host in NSE_HOSTS:
+                try:
+                    doc = (self._urllib if how == "urllib" else self._curl)(host, path, warm)
+                    self.via = "%s %s" % (host.split("//")[1], "(curl)" if how == "curl" else "")
+                    return doc
+                except NseRefused as exc:
+                    tries.append(str(exc))
+        raise NseRefused("; ".join(tries))
+
+    def close(self):
+        for jar in self._jars.values():
+            try:
+                os.remove(jar)
+            except OSError:
+                pass
+        self._jars = {}
 
 
 # ---------------------------------------------------------------- inputs
@@ -105,32 +237,15 @@ def your_symbols(portfolio="trader/portfolio.json", watchlist="trader/watchlist.
     return out
 
 
-def fetch_snapshot():
-    jar = http.cookiejar.CookieJar()
-    opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
-
-    def get(url, accept):
-        req = urllib.request.Request(url, headers={
-            "User-Agent": BROWSER_UA, "Accept": accept, "Accept-Encoding": "gzip",
-            "Accept-Language": "en-IN,en;q=0.9", "Referer": NSE_HOME})
-        try:
-            with opener.open(req, timeout=30) as resp:
-                data = resp.read()
-                if resp.headers.get("Content-Encoding") == "gzip":
-                    data = gzip.decompress(data)
-                return data
-        except urllib.error.HTTPError as exc:
-            raise DealsError("HTTP %s for %s" % (exc.code, url))
-        except urllib.error.URLError as exc:
-            raise DealsError("could not reach %s: %s" % (url, exc.reason))
-
-    get(NSE_HOME, "text/html")
-    data = get(LARGEDEAL_URL, "application/json")
+def fetch_snapshot(session=None):
+    session = session or NseSession()
     try:
-        return json.loads(data.decode("utf-8"))
-    except ValueError:
-        raise DealsError("NSE did not return JSON (it may have refused a script). Open %s in "
-                         "your browser, save the page and pass --offline FILE." % LARGEDEAL_URL)
+        return session.get_json(LARGEDEAL_PATH, LARGEDEAL_PAGE)
+    except NseRefused as exc:
+        raise DealsError("NSE refused every way in (%s). Open %s in your browser, save the page "
+                         "and pass --offline FILE." % (exc, LARGEDEAL_URL))
+    finally:
+        session.close()
 
 
 # ---------------------------------------------------------------- parsing

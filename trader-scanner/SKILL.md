@@ -55,7 +55,8 @@ plain line).
 ## The universe
 
 `universe` downloads NSE's "Securities available for Equity segment" list,
-`https://nsearchives.nseindia.com/content/equities/EQUITY_L.csv`, and keeps
+`https://nsearchives.nseindia.in/content/equities/EQUITY_L.csv` (the `.com`
+archive host is tried too, then the computer's `curl`), and keeps
 a row when:
 
 1. Its series is **EQ**: rolling settlement, the stocks you can buy and sell
@@ -73,7 +74,7 @@ list before any scan runs:
 
 | `--index` | keeps | source |
 | --- | --- | --- |
-| `nifty50` | the Nifty 50 | `nsearchives.nseindia.com/content/indices/ind_nifty50list.csv` |
+| `nifty50` | the Nifty 50 | `nsearchives.nseindia.in/content/indices/ind_nifty50list.csv` |
 | `nifty100` | the Nifty 100 (Nifty 50 + Nifty Next 50) | `.../indices/ind_nifty100list.csv` |
 | `nifty200` | the Nifty 200 | `.../indices/ind_nifty200list.csv` |
 | `nifty500` | the Nifty 500 | `.../indices/ind_nifty500list.csv` |

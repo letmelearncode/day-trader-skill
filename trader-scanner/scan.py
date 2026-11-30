@@ -76,6 +76,7 @@ import gzip
 import json
 import os
 import re
+import shutil
 import sys
 import time
 import urllib.error
@@ -86,8 +87,10 @@ IST = datetime.timedelta(hours=5, minutes=30)  # India Standard Time, UTC+5:30
 UA = "Mozilla/5.0 (compatible; day-trader-skill/2.0; +https://github.com/letmelearncode/day-trader-skill)"
 YAHOO_HOSTS = ("https://query2.finance.yahoo.com", "https://query1.finance.yahoo.com")
 EQUITY_FILE = "EQUITY_L.csv"
-EQUITY_URL = "https://nsearchives.nseindia.com/content/equities/EQUITY_L.csv"
-ARCHIVES = "https://nsearchives.nseindia.com/content"
+# NSE moved its site to .in in 2026; the archive host is tried on .in first, then .com.
+ARCHIVE_HOSTS = ("https://nsearchives.nseindia.in", "https://nsearchives.nseindia.com")
+ARCHIVES = ARCHIVE_HOSTS[0] + "/content"
+EQUITY_URL = ARCHIVES + "/equities/EQUITY_L.csv"
 # --index: liquid universes. NSE Indices' constituent lists and NSE's F&O lot-size file.
 INDEX_LISTS = {
     "nifty50": ("ind_nifty50list.csv", ARCHIVES + "/indices/ind_nifty50list.csv", "the Nifty 50"),
@@ -873,16 +876,41 @@ def money(x):
 
 # ---------------------------------------------------------------- commands
 
-def fetch_nse_csv(url, name):
-    try:
-        req = urllib.request.Request(url, headers={"User-Agent": BROWSER_UA, "Accept": "text/csv,*/*"})
-        with urllib.request.urlopen(req, timeout=60) as r:
-            return r.read().decode("utf-8", "replace")
-    except urllib.error.HTTPError as e:
-        raise ScanError("NSE answered HTTP %d for %s (NSE blocks some networks: open %s in a browser, "
-                        "save it, and pass the file with --offline or --index-file)" % (e.code, name, url))
-    except (urllib.error.URLError, OSError) as e:
-        raise ScanError("could not reach nsearchives.nseindia.com: %s" % getattr(e, "reason", e))
+def fetch_nse_csv(url, name, curl=None):
+    """An NSE archive file. Tries each archive host (nseindia.in, then .com) with browser
+    headers, then the computer's curl, which some networks let through when Python is refused."""
+    path = url.split("/content", 1)[1] if "/content" in url else None
+    urls = [h + "/content" + path for h in ARCHIVE_HOSTS] if path else [url]
+    tries = []
+    for u in urls:
+        try:
+            req = urllib.request.Request(u, headers={"User-Agent": BROWSER_UA, "Accept": "text/csv,*/*",
+                                                     "Accept-Language": "en-IN,en;q=0.9"})
+            with urllib.request.urlopen(req, timeout=60) as r:
+                text = r.read().decode("utf-8", "replace")
+            if text.lstrip().startswith("<"):
+                raise ScanError("an HTML page, not the CSV")
+            return text
+        except urllib.error.HTTPError as e:
+            tries.append("%s: HTTP %d" % (u, e.code))
+        except (urllib.error.URLError, OSError, ScanError) as e:
+            tries.append("%s: %s" % (u, getattr(e, "reason", e)))
+    curl = shutil.which("curl") if curl is None else curl
+    if curl:
+        import subprocess
+        for u in urls:
+            try:
+                r = subprocess.run([curl, "-sS", "-L", "--compressed", "--max-time", "60", "-A", BROWSER_UA,
+                                    "-H", "Accept: text/csv,*/*", u], capture_output=True, timeout=70)
+            except (OSError, subprocess.SubprocessError) as e:
+                tries.append("%s via curl: %s" % (u, e))
+                continue
+            text = r.stdout.decode("utf-8", "replace")
+            if r.returncode == 0 and text.strip() and not text.lstrip().startswith("<"):
+                return text
+            tries.append("%s via curl: exit %d" % (u, r.returncode))
+    raise ScanError("NSE refused %s every way in (%s). Open %s in a browser, save it, and pass the "
+                    "file with --offline or --index-file" % (name, "; ".join(tries), urls[0]))
 
 
 def read_text(path, what):

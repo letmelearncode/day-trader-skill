@@ -168,5 +168,20 @@ class Cli(unittest.TestCase):
         self.assertNotIn("old", state["seen"])
 
 
+class NseWayIn(unittest.TestCase):
+    def test_snapshot_through_curl_when_python_is_refused(self):
+        with tempfile.TemporaryDirectory() as t:
+            curl = os.path.join(t, "curl")
+            with open(curl, "w") as fh:
+                fh.write("#!/bin/sh\nfor last; do :; done\n"
+                         "case \"$last\" in */api/*) cat %s ;; esac\n" % SNAP)
+            os.chmod(curl, 0o755)
+            sess = deals.NseSession(pause=0, curl=curl)
+            sess._urllib = lambda host, path, warm: (_ for _ in ()).throw(deals.NseRefused("HTTP 403"))
+            as_of, rows = deals.parse_snapshot(deals.fetch_snapshot(sess))
+            self.assertEqual(as_of, "2026-11-27")
+            self.assertEqual(len(rows), 14)
+
+
 if __name__ == "__main__":
     unittest.main()

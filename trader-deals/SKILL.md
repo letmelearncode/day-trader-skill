@@ -47,7 +47,7 @@ snapshot could not be read.
 
 | file / feed | what |
 | --- | --- |
-| `https://www.nseindia.com/api/snapshot-capital-market-largedeal` | NSE's large-deal snapshot for the latest trading day. The tool visits nseindia.com first for its cookies, like a browser. NSE sometimes refuses scripts anyway: then the user opens that link in their browser, saves the page, and Claude runs `deals.py --offline FILE` |
+| `https://www.nseindia.in/api/snapshot-capital-market-largedeal` | NSE's large-deal snapshot for the latest trading day (NSE moved its site to nseindia.in; nseindia.com is tried too). The tool visits NSE's pages first for cookies, sends browser headers, and if Python is refused tries the computer's `curl`. If every way is refused: the user opens that link in their browser, saves the page, and Claude runs `deals.py --offline FILE`. NSE's official MCP server has no deals feed |
 | `trader/portfolio.json`, `trader/plan.json`, `trader/watchlist.json` | your symbols, flagged with `*` |
 | `trader/state/deals.json` | the rows already shown (30 days), so each shows once |
 

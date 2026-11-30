@@ -235,5 +235,63 @@ class Check(unittest.TestCase):
         self.assertEqual(state["last_check"], now.isoformat())
 
 
+class NseWayIn(unittest.TestCase):
+    """NSE refuses scripts behind bot protection: hosts .in then .com, then the computer's curl."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.log = os.path.join(self.tmp.name, "calls.txt")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def fake_curl(self, body):
+        path = os.path.join(self.tmp.name, "curl")
+        with open(path, "w") as fh:
+            fh.write("#!/bin/sh\nfor last; do :; done\necho \"$last\" >> %s\n"
+                     "case \"$last\" in */api/*) printf '%%s' '%s' ;; esac\n" % (self.log, body))
+        os.chmod(path, 0o755)
+        return path
+
+    def test_python_refused_then_curl_gets_it(self):
+        sess = news.NseSession(pause=0, curl=self.fake_curl('[{"symbol": "JPL", "sm_name": "Jio Platforms Limited"}]'))
+        tried = []
+
+        def refuse(host, path, warm):
+            tried.append(host)
+            raise news.NseRefused("%s%s: HTTP 403" % (host, path))
+        sess._urllib = refuse
+        doc = sess.get_json(news.NSE_ANN % "JPL", news.NSE_ANN_PAGE)
+        sess.close()
+        self.assertEqual(doc[0]["sm_name"], "Jio Platforms Limited")
+        self.assertEqual(tried, ["https://www.nseindia.in", "https://www.nseindia.com"])
+        self.assertIn("(curl)", sess.via)
+        with open(self.log) as fh:
+            calls = fh.read().split()
+        # the cookie visits first (home, then the announcements page), then the API on nseindia.in
+        self.assertEqual(calls, ["https://www.nseindia.in/",
+                                 "https://www.nseindia.in/companies-listing/corporate-filings-announcements",
+                                 "https://www.nseindia.in/api/corporate-announcements?index=equities&symbol=JPL"])
+
+    def test_refused_every_way_says_each_one(self):
+        sess = news.NseSession(pause=0, curl=self.fake_curl("<html>Access Denied</html>"))
+        sess._urllib = lambda host, path, warm: (_ for _ in ()).throw(news.NseRefused(host + ": HTTP 403"))
+        with self.assertRaises(news.NseRefused) as cm:
+            sess.get_json("/api/x")
+        sess.close()
+        msg = str(cm.exception)
+        self.assertIn("www.nseindia.in: HTTP 403", msg)
+        self.assertIn("not JSON (NSE refused the script)", msg)
+        self.assertEqual(msg.count("via curl"), 2)
+
+    def test_the_company_name_comes_from_nse(self):
+        watch = {"RELIANCE": None}
+        f = news.Fetcher(offline=DIR)
+        items = news.collect(f, watch, hours=1000)
+        self.assertEqual(watch["RELIANCE"], "Reliance Industries Limited")
+        self.assertTrue(any(i["source"] == "NSE filing" for i in items))
+        self.assertEqual(news.news_query("RELIANCE", watch["RELIANCE"], 48), "%22Reliance+Industries%22+when%3A2d")
+
+
 if __name__ == "__main__":
     unittest.main()
