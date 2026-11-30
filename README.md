@@ -106,7 +106,7 @@ have no corporate announcements, bulk or block deals, or intraday bars, so
 the pack's own tools still fetch those. In Claude Code:
 
 ```
-claude mcp add --transport http nse-market https://mcp.nseindia.in/cmmkt/mcp
+claude mcp add --transport http cm-market https://mcp.nseindia.in/cmmkt/mcp
 claude mcp add --transport http nse-bhavcopy https://mcp.nseindia.in/bhavcopy/cm/mcp
 ```
 
