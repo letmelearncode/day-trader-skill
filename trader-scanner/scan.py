@@ -2,6 +2,7 @@
 """Chart Scanner for trader-scanner: scan NSE charts for setups. Standard library only.
 
     python3 scan.py universe                          # NSE equity list -> trader/universe.txt
+    python3 scan.py universe --index nifty100         # only the Nifty 100 (or nifty50/200/500, fno)
     python3 scan.py daily                             # before the open: daily setups -> trader/watchlist.json
     python3 scan.py daily --symbols RELIANCE,INFY,M&M # or --watchlist FILE, or --limit 200
     python3 scan.py orb                               # after 9:35 AM IST: opening-range breakouts so far
@@ -13,6 +14,12 @@ universe  Downloads NSE's "Securities available for Equity segment" list
           equities you can trade intraday. BE / BZ (trade-for-trade, delivery
           only) and every other series are dropped, and so is a symbol that is
           not plain (letters, digits, & and -, up to 20).
+          --index nifty50 | nifty100 | nifty200 | nifty500 | fno keeps only
+          the stocks on that list (NSE Indices' constituent CSVs, or NSE's
+          fo_mktlots.csv for stocks with F&O contracts): liquid names with
+          tight spreads. --index-file FILE uses your own list instead, and
+          --exclude FILE leaves symbols out (say NSE's ASM / GSM surveillance
+          lists, saved from the browser).
 
 daily     Pre-market scan of daily CLOSES (Yahoo spark: 20 symbols a request,
           3 months of 1-day bars, closes only). Liquidity from the spark meta:
@@ -80,6 +87,15 @@ UA = "Mozilla/5.0 (compatible; day-trader-skill/2.0; +https://github.com/letmele
 YAHOO_HOSTS = ("https://query2.finance.yahoo.com", "https://query1.finance.yahoo.com")
 EQUITY_FILE = "EQUITY_L.csv"
 EQUITY_URL = "https://nsearchives.nseindia.com/content/equities/EQUITY_L.csv"
+ARCHIVES = "https://nsearchives.nseindia.com/content"
+# --index: liquid universes. NSE Indices' constituent lists and NSE's F&O lot-size file.
+INDEX_LISTS = {
+    "nifty50": ("ind_nifty50list.csv", ARCHIVES + "/indices/ind_nifty50list.csv", "the Nifty 50"),
+    "nifty100": ("ind_nifty100list.csv", ARCHIVES + "/indices/ind_nifty100list.csv", "the Nifty 100"),
+    "nifty200": ("ind_nifty200list.csv", ARCHIVES + "/indices/ind_nifty200list.csv", "the Nifty 200"),
+    "nifty500": ("ind_nifty500list.csv", ARCHIVES + "/indices/ind_nifty500list.csv", "the Nifty 500"),
+    "fno": ("fo_mktlots.csv", ARCHIVES + "/fo/fo_mktlots.csv", "the F&O stock list"),
+}
 BROWSER_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36"
 SPARK_MAX = 20      # Yahoo's spark answers 400 above 20 symbols
 PAUSE = 0.3         # seconds between requests: be polite to free endpoints
@@ -423,15 +439,56 @@ def parse_equity_list(text):
     return rows
 
 
-def build_universe(text):
-    """EQUITY_L.csv text -> (kept [(SYM, name)], counts)."""
+def parse_symbol_list(text):
+    """A list of NSE symbols -> set. Takes an index constituent CSV from NSE Indices
+    (Company Name,Industry,Symbol,Series,ISIN Code), NSE's fo_mktlots.csv (UNDERLYING,SYMBOL,
+    then lot sizes, padded with spaces), or a plain list: one symbol a line, or a CSV whose
+    first column is the symbol; lines starting with # are comments. Index rows such as NIFTY
+    and BANKNIFTY in fo_mktlots.csv are kept here and fall out against the EQ list."""
+    import csv
+    import io
+    rows = [r for r in csv.reader(io.StringIO(text.replace("\r", ""))) if r and any(x.strip() for x in r)]
+    col = None
+    for i, r in enumerate(rows[:10]):
+        hdr = [_norm(h) for h in r]
+        if "SYMBOL" in hdr:
+            col, rows = hdr.index("SYMBOL"), rows[i + 1:]
+            break
+    out = set()
+    for r in rows:
+        if col is None:
+            cell = r[0].strip()
+            if cell.startswith("#"):
+                continue
+            cell = cell.split("|")[0].split()[0] if cell.split() else ""
+        else:
+            cell = r[col].strip() if col < len(r) else ""
+        sym = cell.upper()
+        if sym and sym != "SYMBOL" and TICKER.match(sym):
+            out.add(sym)
+    return out
+
+
+def build_universe(text, only=None, exclude=None, only_label="the list"):
+    """EQUITY_L.csv text -> (kept [(SYM, name)], counts).
+
+    only     a set of symbols (an index, the F&O list): every other EQ stock is dropped
+    exclude  a set of symbols to leave out (say NSE's ASM / GSM surveillance lists)"""
     kept, counts = {}, {"rows": 0}
     for r in parse_equity_list(text):
         counts["rows"] += 1
         why = classify(r)
+        sym = (r.get("SYMBOL") or "").strip().upper()
+        if why == "keep" and only is not None and sym not in only:
+            why = "not in %s" % only_label
+        if why == "keep" and exclude and sym in exclude:
+            why = "on your exclude list"
         counts[why] = counts.get(why, 0) + 1
         if why == "keep":
-            kept[r["SYMBOL"].strip().upper()] = " ".join((r.get("NAME OF COMPANY") or "").split())
+            kept[sym] = " ".join((r.get("NAME OF COMPANY") or "").split())
+    if only is not None:
+        counts["list_size"] = len(only)
+        counts["list_missing"] = sorted(x for x in only if x not in kept and x not in (exclude or set()))
     return sorted(kept.items()), counts
 
 
@@ -816,26 +873,47 @@ def money(x):
 
 # ---------------------------------------------------------------- commands
 
+def fetch_nse_csv(url, name):
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": BROWSER_UA, "Accept": "text/csv,*/*"})
+        with urllib.request.urlopen(req, timeout=60) as r:
+            return r.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        raise ScanError("NSE answered HTTP %d for %s (NSE blocks some networks: open %s in a browser, "
+                        "save it, and pass the file with --offline or --index-file)" % (e.code, name, url))
+    except (urllib.error.URLError, OSError) as e:
+        raise ScanError("could not reach nsearchives.nseindia.com: %s" % getattr(e, "reason", e))
+
+
+def read_text(path, what):
+    if not os.path.exists(path):
+        raise ScanError("no %s at %s" % (what, path))
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        return fh.read()
+
+
 def cmd_universe(a):
     t0 = time.time()
     if a.offline:
         p = os.path.join(a.offline, EQUITY_FILE) if os.path.isdir(a.offline) else a.offline
-        if not os.path.exists(p):
-            raise ScanError("no %s at %s" % (EQUITY_FILE, a.offline))
-        with open(p, encoding="utf-8", errors="replace") as fh:
-            text = fh.read()
+        text = read_text(p, EQUITY_FILE)
     else:
-        try:
-            req = urllib.request.Request(EQUITY_URL, headers={"User-Agent": BROWSER_UA, "Accept": "text/csv,*/*"})
-            with urllib.request.urlopen(req, timeout=60) as r:
-                text = r.read().decode("utf-8", "replace")
-        except urllib.error.HTTPError as e:
-            raise ScanError("NSE answered HTTP %d for %s (NSE blocks some networks: download it in a browser "
-                            "from nseindia.com > Market Data > Securities available for Trading and pass "
-                            "--offline EQUITY_L.csv)" % (e.code, EQUITY_FILE))
-        except (urllib.error.URLError, OSError) as e:
-            raise ScanError("could not reach nsearchives.nseindia.com: %s" % getattr(e, "reason", e))
-    kept, counts = build_universe(text)
+        text = fetch_nse_csv(EQUITY_URL, EQUITY_FILE)
+    only, label = None, None
+    if a.index_file:
+        only, label = parse_symbol_list(read_text(a.index_file, "symbol list")), os.path.basename(a.index_file)
+    elif a.index:
+        fname, url, label = INDEX_LISTS[a.index]
+        if a.offline:
+            folder = a.offline if os.path.isdir(a.offline) else os.path.dirname(a.offline)
+            itext = read_text(os.path.join(folder, fname), fname + " (or pass --index-file)")
+        else:
+            itext = fetch_nse_csv(url, fname)
+        only = parse_symbol_list(itext)
+    if only is not None and not only:
+        raise ScanError("the symbol list for --index%s has no symbols" % ("-file" if a.index_file else ""))
+    exclude = parse_symbol_list(read_text(a.exclude, "exclude list")) if a.exclude else None
+    kept, counts = build_universe(text, only, exclude, label or "the list")
     if not a.no_write:
         d = os.path.dirname(a.out)
         if d:
@@ -843,13 +921,25 @@ def cmd_universe(a):
         with open(a.out, "w", encoding="utf-8") as fh:
             for sym, name in kept:
                 fh.write("%s|%s\n" % (sym, name))
+    missing = counts.pop("list_missing", [])
+    size = counts.pop("list_size", None)
     dropped = {k: v for k, v in counts.items() if k not in ("keep", "rows")}
     if a.json:
         print(json.dumps({"count": len(kept), "rows": counts.get("rows", 0), "dropped": dropped,
+                          "index": a.index or a.index_file, "index_size": size, "not_eq": missing,
+                          "excluded": sorted(exclude) if exclude else [],
                           "out": None if a.no_write else a.out, "seconds": round(time.time() - t0, 1)}, indent=2))
     else:
         print("NSE equity list: %s rows." % "{:,}".format(counts.get("rows", 0)))
-        print("Kept %s EQ-series stocks (the ones you can trade intraday)." % "{:,}".format(len(kept)))
+        if only is not None:
+            print("Kept %s EQ-series stocks in %s (%s symbols on that list)."
+                  % ("{:,}".format(len(kept)), label, "{:,}".format(size)))
+            if missing:
+                print("On that list but not EQ series on NSE's equity list (dropped, or index rows like "
+                      "NIFTY): %s." % ", ".join(missing[:15]) + (" and %d more" % (len(missing) - 15)
+                                                                 if len(missing) > 15 else ""))
+        else:
+            print("Kept %s EQ-series stocks (the ones you can trade intraday)." % "{:,}".format(len(kept)))
         if dropped:
             print("Dropped: " + ", ".join("%s %s" % ("{:,}".format(v), k)
                                           for k, v in sorted(dropped.items(), key=lambda kv: (-kv[1], kv[0]))) + ".")
@@ -1011,7 +1101,15 @@ def main(argv=None):
 
     p = sub.add_parser("universe", help="download NSE's equity list -> trader/universe.txt")
     p.add_argument("--out", default=DEFAULT_UNIVERSE)
-    p.add_argument("--offline", metavar="PATH", help="an EQUITY_L.csv, or a folder holding one")
+    p.add_argument("--offline", metavar="PATH", help="an EQUITY_L.csv, or a folder holding one "
+                   "(and the --index file under NSE's own file name)")
+    p.add_argument("--index", choices=sorted(INDEX_LISTS),
+                   help="keep only this liquid list: nifty50, nifty100, nifty200, nifty500, or fno "
+                        "(stocks with F&O contracts)")
+    p.add_argument("--index-file", metavar="FILE",
+                   help="keep only the symbols in this file (an index CSV, fo_mktlots.csv, or one symbol a line)")
+    p.add_argument("--exclude", metavar="FILE",
+                   help="leave out the symbols in this file (say NSE's ASM / GSM lists, saved from the browser)")
     p.add_argument("--no-write", action="store_true")
     p.add_argument("--pause", type=float, default=PAUSE)
     p.add_argument("--json", action="store_true")

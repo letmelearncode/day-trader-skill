@@ -124,8 +124,10 @@ news / analyst / deals                                                         (
 
 A typical morning:
 
-1. **`/trader-scanner`** before 9:15 (`scan.py daily`) for setups on daily
-   closes, then after 9:35 (`scan.py orb`) for opening-range breakouts.
+1. **`/trader-scanner`** once a week, `scan.py universe --index fno` (or
+   `nifty100`), so every scan only looks at liquid stocks. Then before 9:15
+   (`scan.py daily`) for setups on daily closes, and after 9:35
+   (`scan.py orb`) for opening-range breakouts.
 2. **`/trader-news RELIANCE`**: Google News India and NSE announcements for
    the chart you picked, and how far it is from yesterday's close.
 3. **`/trader-entry RELIANCE`** watches it bar by bar and says the moment a
@@ -160,7 +162,8 @@ All standard-library Python. The data tools read public endpoints and are
 polite about it.
 
 ```bash
-python3 trader-scanner/scan.py universe                                # NSE's EQ-series stocks
+python3 trader-scanner/scan.py universe --index fno                    # liquid: stocks with F&O contracts
+python3 trader-scanner/scan.py universe                                # or every EQ-series stock
 python3 trader-scanner/scan.py daily                                   # pre-market setups
 python3 trader-scanner/scan.py orb --at 10:00                          # opening-range breakouts so far
 python3 trader-news/news.py --tickers RELIANCE --hours 12              # headlines, NSE announcements, the move

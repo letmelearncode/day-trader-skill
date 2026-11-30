@@ -648,5 +648,81 @@ class Cli(unittest.TestCase):
         self.assertEqual(out["note"], "A scan is a list of charts that match a rule, not a list of stocks to buy.")
 
 
+class LiquidUniverse(unittest.TestCase):
+    """--index / --index-file / --exclude: the universe cut down to a liquid list."""
+    LISTS = os.path.join(SDIR, "nse-lists")   # hand-written in NSE's formats, under NSE's file names
+
+    def setUp(self):
+        self.t = tempfile.mkdtemp()
+
+    def tearDown(self):
+        shutil.rmtree(self.t)
+
+    def test_index_csv_and_fno_file(self):
+        with open(os.path.join(self.LISTS, "ind_nifty100list.csv"), encoding="utf-8") as fh:
+            self.assertEqual(scan.parse_symbol_list(fh.read()),
+                             {"BAJAJ-AUTO", "HDFCBANK", "ITC", "INFY", "M&M", "RELIANCE", "TCS"})
+        with open(os.path.join(self.LISTS, "fo_mktlots.csv"), encoding="utf-8") as fh:
+            fno = scan.parse_symbol_list(fh.read())
+        # padded cells trimmed, the repeated header row skipped, index rows kept (they fall out later)
+        self.assertEqual(fno, {"NIFTY", "BANKNIFTY", "BAJAJ-AUTO", "HDFCBANK", "M&M", "RELIANCE"})
+
+    def test_plain_lists(self):
+        self.assertEqual(scan.parse_symbol_list("# my list\nreliance\nM&M|Mahindra\n\nTCS, extra\n"),
+                         {"RELIANCE", "M&M", "TCS"})
+        self.assertEqual(scan.parse_symbol_list(""), set())
+
+    def test_build_universe_with_a_list(self):
+        with open(EQUITY, encoding="utf-8") as fh:
+            text = fh.read()
+        kept, counts = scan.build_universe(text, only={"RELIANCE", "TCS", "20MICRONS", "ITC"},
+                                           exclude={"TCS"}, only_label="the Nifty 100")
+        self.assertEqual([s for s, _ in kept], ["RELIANCE"])
+        self.assertEqual(counts["not in the Nifty 100"], 4)    # BAJAJ-AUTO, HDFCBANK, INFY, M&M
+        self.assertEqual(counts["on your exclude list"], 1)
+        self.assertEqual(counts["series BE"], 1)               # 20MICRONS: on the list, but delivery only
+        self.assertEqual(counts["list_missing"], ["20MICRONS", "ITC"])
+
+    def test_cli_nifty100_offline(self):
+        out = os.path.join(self.t, "universe.txt")
+        code, text, err = run(["universe", "--offline", self.LISTS, "--index", "nifty100", "--out", out])
+        self.assertEqual(code, 0, err)
+        self.assertIn("Kept 6 EQ-series stocks in the Nifty 100 (7 symbols on that list).", text)
+        self.assertIn("not EQ series on NSE's equity list", text)
+        self.assertIn("ITC", text)
+        with open(out, encoding="utf-8") as fh:
+            self.assertEqual([l.split("|")[0] for l in fh.read().splitlines()],
+                             ["BAJAJ-AUTO", "HDFCBANK", "INFY", "M&M", "RELIANCE", "TCS"])
+
+    def test_cli_fno_with_exclude(self):
+        ex = os.path.join(self.t, "asm.txt")
+        with open(ex, "w") as fh:
+            fh.write("# saved from NSE's ASM page\nM&M\n")
+        code, text, err = run(["universe", "--offline", self.LISTS, "--index", "fno", "--exclude", ex,
+                               "--no-write", "--json"])
+        self.assertEqual(code, 0, err)
+        doc = json.loads(text)
+        self.assertEqual(doc["count"], 3)                       # BAJAJ-AUTO, HDFCBANK, RELIANCE
+        self.assertEqual(doc["not_eq"], ["BANKNIFTY", "NIFTY"])
+        self.assertEqual(doc["excluded"], ["M&M"])
+        self.assertEqual(doc["dropped"]["not in the F&O stock list"], 2)   # INFY, TCS
+
+    def test_index_file_wins_and_missing_files_say_so(self):
+        mine = os.path.join(self.t, "mine.txt")
+        with open(mine, "w") as fh:
+            fh.write("INFY\nTCS\n")
+        code, text, err = run(["universe", "--offline", self.LISTS, "--index-file", mine, "--no-write"])
+        self.assertEqual(code, 0, err)
+        self.assertIn("Kept 2 EQ-series stocks in mine.txt", text)
+        code, _, err = run(["universe", "--offline", self.LISTS, "--index", "nifty50", "--no-write"])
+        self.assertEqual(code, 1)
+        self.assertIn("ind_nifty50list.csv", err)
+        empty = os.path.join(self.t, "empty.txt")
+        open(empty, "w").close()
+        code, _, err = run(["universe", "--offline", self.LISTS, "--index-file", empty, "--no-write"])
+        self.assertEqual(code, 1)
+        self.assertIn("no symbols", err)
+
+
 if __name__ == "__main__":
     unittest.main()

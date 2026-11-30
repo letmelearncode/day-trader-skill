@@ -28,7 +28,8 @@ the scanner does not change that. It only saves you from flipping through
 `${CLAUDE_SKILL_DIR}` below is this skill's folder (where this SKILL.md lives).
 
 ```bash
-python3 "${CLAUDE_SKILL_DIR}/scan.py" universe                       # -> trader/universe.txt
+python3 "${CLAUDE_SKILL_DIR}/scan.py" universe --index fno           # liquid stocks only -> trader/universe.txt
+python3 "${CLAUDE_SKILL_DIR}/scan.py" universe                       # every EQ stock (about 2,000)
 python3 "${CLAUDE_SKILL_DIR}/scan.py" daily                          # before the open -> trader/watchlist.json
 python3 "${CLAUDE_SKILL_DIR}/scan.py" daily --symbols RELIANCE,INFY,M\&M  # or --watchlist FILE, --limit 200
 python3 "${CLAUDE_SKILL_DIR}/scan.py" orb                            # after 9:35 AM IST -> trader/watchlist.json
@@ -63,8 +64,33 @@ a row when:
 2. The symbol is plain: capitals, digits, `&` and `-`, up to 20 characters
    (`M&M`, `BAJAJ-AUTO` and `20MICRONS` are fine).
 
-NSE moves stocks between series (a stock under surveillance can go to BE), so
-re-run `universe` every week or so. NSE sometimes refuses a script: then open
+### A liquid universe (recommended for day trading)
+
+For intraday trading the question is less "which company" than "which stock
+can I get in and out of at the price I planned": heavy volume, a tight
+spread, no surveillance flags. `--index` cuts the universe down to a liquid
+list before any scan runs:
+
+| `--index` | keeps | source |
+| --- | --- | --- |
+| `nifty50` | the Nifty 50 | `nsearchives.nseindia.com/content/indices/ind_nifty50list.csv` |
+| `nifty100` | the Nifty 100 (Nifty 50 + Nifty Next 50) | `.../indices/ind_nifty100list.csv` |
+| `nifty200` | the Nifty 200 | `.../indices/ind_nifty200list.csv` |
+| `nifty500` | the Nifty 500 | `.../indices/ind_nifty500list.csv` |
+| `fno` | stocks with F&O contracts: NSE picks them on market cap and traded value | `.../content/fo/fo_mktlots.csv` |
+
+Every list is still checked against `EQUITY_L.csv`: a stock on the list that
+is not in the EQ series (or an index row like NIFTY in the F&O file) is
+dropped and named. `--index-file FILE` takes your own list (an index CSV,
+the F&O file, or one symbol a line). `--exclude FILE` leaves symbols out:
+NSE's ASM and GSM surveillance lists (search nseindia.com for "ASM" and
+"GSM") are the usual ones, saved from the browser, because a stock
+under surveillance can face higher margins and price bands. A smaller
+universe also scans faster: the Nifty 100 is 5 spark requests, not 100.
+
+The index lists change twice a year and the F&O list a few times a year, so
+re-run `universe` every week or so; NSE also moves stocks between series (a
+stock under surveillance can go to BE). NSE sometimes refuses a script: then open
 the CSV link in a browser, save it, and run `scan.py universe --offline
 EQUITY_L.csv`.
 
@@ -135,7 +161,8 @@ expired setup) it prints one plain line and writes nothing.
 
 ## Steps
 
-1. Once a week or so: `scan.py universe`.
+1. Once a week or so: `scan.py universe --index fno` (or `nifty100`). Ask
+   the user which list they want the first time; say how many stocks it kept.
 2. Before the open: `scan.py daily`. Tell the user the counts (fetched,
    liquid, scanned, hits) and the top few by setup.
 3. After 9:35 AM IST (10:00 is a common time): `scan.py orb`. Tell the user
