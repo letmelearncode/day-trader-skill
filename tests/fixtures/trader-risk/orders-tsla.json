@@ -1,6 +1,6 @@
 {
   "created_by": "trader-budget",
-  "created_at": "2026-10-19T14:15:00Z",
+  "created_at": "2026-10-19T04:30:00Z",
   "status": "proposed",
   "paper": true,
   "note": "Proposals only. Nothing is placed until trader-risk passes each order and you say yes to it in the chat.",
@@ -9,22 +9,25 @@
     {
       "symbol": "TSLA",
       "side": "buy",
-      "qty": "8",
+      "qty": "7",
       "type": "market",
       "time_in_force": "day",
       "order_class": "bracket",
-      "take_profit_limit_price": "370.04",
-      "stop_loss_stop_price": "358.32",
-      "why": "opening-range breakout on TSLA: 8 shares, bound by your $50 max loss per trade (8 x 5.86 = $46.88 at the stop)",
+      "take_profit_limit_price": "370.10",
+      "stop_loss_stop_price": "358.30",
+      "why": "opening-range breakout on TSLA: 7 shares, bound by your Rs 50 max loss per trade (7 x 5.88 = Rs 41.16 at the stop, Rs 43.84 with charges)",
+      "exchange": "NSE",
+      "product": "MIS",
       "plan": {
         "entry": 364.18,
-        "stop": 358.32,
-        "target": 370.04,
-        "risk_per_share": 5.86,
-        "max_loss": 46.88,
+        "stop": 358.3,
+        "target": 370.1,
+        "risk_per_share": 5.88,
+        "max_loss": 41.16,
         "setup": "orb",
-        "entry_time": "10:15 AM",
-        "flat_by": "15:55"
+        "entry_time": "10:00 AM",
+        "flat_by": "15:10",
+        "charges": 2.68
       }
     }
   ]

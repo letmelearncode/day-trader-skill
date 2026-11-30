@@ -1,0 +1,152 @@
+{
+ "as_on_date": "27-Nov-2026",
+ "BULK_DEALS": "7",
+ "BLOCK_DEALS": "5",
+ "SHORT_DEALS": "2",
+ "BULK_DEALS_DATA": [
+  {
+   "buySell": "BUY",
+   "clientName": "THAKKAR NILESHKUMAR FARSHURAM HUF",
+   "date": "27-Nov-2026",
+   "name": "Agi Infra Limited",
+   "qty": "1150000",
+   "remarks": "-",
+   "symbol": "AGIIL",
+   "watp": "307.77"
+  },
+  {
+   "buySell": "BUY",
+   "clientName": "SHRI MUKTA SHARES",
+   "date": "27-Nov-2026",
+   "name": "AKG Exim Limited",
+   "qty": "167495",
+   "remarks": "-",
+   "symbol": "AKG",
+   "watp": "8.3"
+  },
+  {
+   "buySell": "BUY",
+   "clientName": "ORION STOCKS LTD",
+   "date": "27-Nov-2026",
+   "name": "BCPL Railway Infra Ltd",
+   "qty": "15453",
+   "remarks": "-",
+   "symbol": "BCPL",
+   "watp": "65.34"
+  },
+  {
+   "buySell": "BUY",
+   "clientName": "IRAGE BROKING SERVICES LLP",
+   "date": "27-Nov-2026",
+   "name": "BCPL Railway Infra Ltd",
+   "qty": "86031",
+   "remarks": "-",
+   "symbol": "BCPL",
+   "watp": "65.35"
+  },
+  {
+   "buySell": "BUY",
+   "clientName": "CORE INC",
+   "date": "27-Nov-2026",
+   "name": "Brace Port Logistics Ltd",
+   "qty": "198400",
+   "remarks": "-",
+   "symbol": "BRACEPORT",
+   "watp": "118.76"
+  },
+  {
+   "buySell": "BUY",
+   "clientName": "JUNOMONETA FINSOL PRIVATE LIMITED",
+   "date": "27-Nov-2026",
+   "name": "Dhampur Sugar Mills Ltd",
+   "qty": "494034",
+   "remarks": "-",
+   "symbol": "DHAMPURSUG",
+   "watp": "188.26"
+  },
+  {
+   "buySell": "SELL",
+   "clientName": "CRAFT EMERGING MARKET FUND PCC- ELITE CAPITAL FUND",
+   "date": "27-Nov-2026",
+   "name": "Agi Infra Limited",
+   "qty": "1094339",
+   "remarks": "-",
+   "symbol": "AGIIL",
+   "watp": "306"
+  }
+ ],
+ "BLOCK_DEALS_DATA": [
+  {
+   "buySell": "BUY",
+   "clientName": "MORGAN STANLEY ASIA SINGAPORE PTE",
+   "date": "27-Nov-2026",
+   "name": "Intl Gemological Inst Ltd",
+   "qty": "599521",
+   "remarks": null,
+   "symbol": "IGIL",
+   "watp": "417"
+  },
+  {
+   "buySell": "BUY",
+   "clientName": "STALLION ASSET PRIVATE LIMITED",
+   "date": "27-Nov-2026",
+   "name": "Intl Gemological Inst Ltd",
+   "qty": "1198522",
+   "remarks": null,
+   "symbol": "IGIL",
+   "watp": "417"
+  },
+  {
+   "buySell": "BUY",
+   "clientName": "OLD BRIDGE MUTUAL FUND",
+   "date": "27-Nov-2026",
+   "name": "Intl Gemological Inst Ltd",
+   "qty": "2400000",
+   "remarks": null,
+   "symbol": "IGIL",
+   "watp": "417"
+  },
+  {
+   "buySell": "BUY",
+   "clientName": "SUSQUEHANNA PACIFIC PTY LTD",
+   "date": "27-Nov-2026",
+   "name": "Intl Gemological Inst Ltd",
+   "qty": "599521",
+   "remarks": null,
+   "symbol": "IGIL",
+   "watp": "417"
+  },
+  {
+   "buySell": "BUY",
+   "clientName": "ASHOKA INDIA EQUITY INVESTMENT TRUST PLC",
+   "date": "27-Nov-2026",
+   "name": "Intl Gemological Inst Ltd",
+   "qty": "599521",
+   "remarks": null,
+   "symbol": "IGIL",
+   "watp": "417"
+  }
+ ],
+ "SHORT_DEALS_DATA": [
+  {
+   "buySell": null,
+   "clientName": null,
+   "date": "27-Nov-2026",
+   "name": "ADITYA BIRLA CAPITAL LIMITED",
+   "qty": "105",
+   "remarks": null,
+   "symbol": "ABCAPITAL",
+   "watp": null
+  },
+  {
+   "buySell": null,
+   "clientName": null,
+   "date": "27-Nov-2026",
+   "name": "ADANI GREEN ENERGY LTD",
+   "qty": "2400",
+   "remarks": null,
+   "symbol": "ADANIGREEN",
+   "watp": null
+  }
+ ]
+}

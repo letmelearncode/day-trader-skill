@@ -13,12 +13,15 @@ from _load import load, FIX
 scan = load("trader-scanner", "scan")
 
 SDIR = os.path.join(FIX, "trader-scanner")
-WALL = os.path.join(SDIR, "wall5m-2026-10-19.json.gz")       # 234 real 5-min charts, Oct 19 2026
-DAILY = os.path.join(SDIR, "daily-spark-2026-10-19.json")    # 19 real daily charts as one spark answer
-LIVE = os.path.join(SDIR, "spark-3mo-live-2026-10-20.json")  # a real 20-symbol spark answer
-SYMDIR = os.path.join(SDIR, "symdir")                        # trimmed Nasdaq Trader files of Oct 19
-SPARK5 = os.path.join(SDIR, "spark-5m-live-2026-10-20-1001.json")  # real, fetched 10:01:47 AM ET Oct 20
-TSLA5 = os.path.join(SDIR, "TSLA-5m-live-2026-10-20-1001.json")    # real v8, fetched with it
+# The engine fixtures are the upstream repo's real US bars moved onto the NSE clock by
+# tests/retime_fixtures.py (9:30 ET -> 9:15 IST, Tue Oct 20 -> Wed Oct 21); prices unchanged.
+WALL = os.path.join(SDIR, "wall5m-2026-10-19.json.gz")       # 234 5-min charts, Oct 19 2026
+DAILY = os.path.join(SDIR, "daily-spark-2026-10-19.json")    # 19 daily charts as one spark answer
+LIVE = os.path.join(SDIR, "spark-3mo-live-2026-10-21.json")  # a 20-symbol spark answer
+EQUITY = os.path.join(FIX, "nse", "EQUITY_L-sample.csv")    # NSE's equity list, in its real format
+RELIANCE = os.path.join(FIX, "nse", "RELIANCE-2026-11-27-5m.json")  # real NSE bars, Fri Nov 27 2026
+SPARK5 = os.path.join(SDIR, "spark-5m-live-2026-10-21-0946.json")  # "fetched" 9:46:47 AM IST Oct 21
+TSLA5 = os.path.join(SDIR, "TSLA-5m-live-2026-10-21-0946.json")    # the v8 chart fetched with it
 DT = datetime.datetime
 D = datetime.date
 
@@ -30,14 +33,14 @@ def run(argv):
     return code, out.getvalue(), err.getvalue()
 
 
-def ts(et_text):
-    """New York wall-clock text -> unix seconds (through the tool's own DST rule)."""
-    utc = scan.eastern_to_utc(DT.strptime(et_text, "%Y-%m-%d %H:%M:%S" if et_text.count(":") == 2
-                                          else "%Y-%m-%d %H:%M"))
+def ts(ist_text):
+    """India wall-clock text -> unix seconds."""
+    utc = scan.ist_to_utc(DT.strptime(ist_text, "%Y-%m-%d %H:%M:%S" if ist_text.count(":") == 2
+                                      else "%Y-%m-%d %H:%M"))
     return int((utc - DT(1970, 1, 1)).total_seconds())
 
 
-def bars_series(day, closes, highs=None, lows=None, start="09:30", extra=None):
+def bars_series(day, closes, highs=None, lows=None, start="09:15", extra=None):
     """A v8-like series of 5-min bars from `start` on `day` (YYYY-MM-DD)."""
     t0 = DT.strptime(day + " " + start, "%Y-%m-%d %H:%M")
     t = [ts((t0 + datetime.timedelta(minutes=5 * i)).strftime("%Y-%m-%d %H:%M")) for i in range(len(closes))]
@@ -54,75 +57,44 @@ def bars_series(day, closes, highs=None, lows=None, start="09:30", extra=None):
 
 class Universe(unittest.TestCase):
     def setUp(self):
-        texts = {}
-        for f in scan.NASDAQ_FILES:
-            with open(os.path.join(SYMDIR, f), encoding="utf-8") as fh:
-                texts[f] = fh.read()
-        self.kept, self.counts, self.created = scan.build_universe(texts)
-        self.rows = {}
-        for f in scan.NASDAQ_FILES:
-            rows, _ = scan.parse_symdir(texts[f])
-            for r in rows:
-                self.rows[(r.get("Symbol") or r.get("ACT Symbol"))] = r
-
-    def why(self, sym):
-        return scan.classify(self.rows[sym])
+        with open(EQUITY, encoding="utf-8") as fh:
+            self.text = fh.read()
+        self.kept, self.counts = scan.build_universe(self.text)
 
     def test_the_kept_list(self):
         self.assertEqual([s for s, _ in self.kept],
-                         ["A", "AACG", "AACI", "AAPL", "AME", "AMX", "ARLP", "BEP", "BF.B", "BRK.B", "IRS",
-                          "KO", "OBAI", "ORGO", "PFBC", "PRT", "TSLA"])
-        self.assertEqual(self.counts["rows"], 36)
-        self.assertEqual(self.created, "2026-10-19 10:01")
-        self.assertEqual(dict(self.kept)["TSLA"], "Tesla, Inc. - Common Stock")
+                         ["BAJAJ-AUTO", "HDFCBANK", "INFY", "M&M", "RELIANCE", "TCS"])
+        self.assertEqual(self.counts["rows"], 8)
+        self.assertEqual(self.counts["series BE"], 1)   # trade-for-trade: delivery only, no intraday
+        self.assertEqual(self.counts["series BZ"], 1)
+        self.assertEqual(dict(self.kept)["M&M"], "Mahindra & Mahindra Limited")
 
-    def test_one_case_per_rule(self):
-        cases = {
-            "ZAZZT": "test issue", "ZZZTX": "test issue",           # 1. test issues
-            "AAAP": "ETF", "SPY": "ETF",                            # 1. ETFs
-            "ABR$D": "not a plain ticker",                          # 2. $ preferred
-            "AAC.U": "unit / warrant / right suffix",               # 2. .U unit
-            "AAC.W": "unit / warrant / right suffix",               # 2. .W warrant
-            "AACIW": "warrant",                                     # 3. warrants
-            "HAVAR": "unit or right",                               # 3. SPAC rights "Rights that convert..."
-            "ATMP": "note",                                         # 3. an ETN with the ETF flag at N
-            "GJH": "coupon", "EAI": "coupon",                       # 3. a % coupon (bonds too)
-            "CDZIP": "depositary",                                  # 3. depositary shares that carry a preferred
-            "AACIU": "unit", "ARCIU": "unit",                       # 5. "- Units", "- Unit"
-            "AACPR": "right", "GENVR": "right",                     # 5. rights, contingent value rights
-            "BHK": "bond",                                          # 5. a bond fund with no share wording
-            "CHTRP": "preferred",                                   # 5. preferred stock
-            "AAPL": "keep", "AACI": "keep", "AACG": "keep",         # 4. common, ordinary, ADS
-            "PFBC": "keep", "OBAI": "keep",                         # 4. "Preferred Bank", "Our Bond": common stock
-            "AMX": "keep", "IRS": "keep",                           # 4. ADS "the right to receive", Global depositary
-            "ARLP": "keep", "BEP": "keep", "PRT": "keep",           # 4. partnership and trust units
-            "BRK.B": "keep", "BF.B": "keep",                        # 2. one class letter after a dot
-            "AME": "keep", "ORGO": "keep",                          # 6. plain names
-        }
-        for sym, want in cases.items():
-            self.assertEqual(self.why(sym), want, sym)
+    def test_rules(self):
+        self.assertEqual(scan.classify({"SYMBOL": "RELIANCE", "SERIES": "EQ"}), "keep")
+        self.assertEqual(scan.classify({"SYMBOL": "BAJAJ-AUTO", "SERIES": " EQ "}), "keep")
+        self.assertEqual(scan.classify({"SYMBOL": "20MICRONS", "SERIES": "BE"}), "series BE")
+        self.assertEqual(scan.classify({"SYMBOL": "NIFTY 50", "SERIES": "EQ"}), "not a plain symbol")
+        self.assertEqual(scan.classify({"SYMBOL": "X", "SERIES": ""}), "series blank")
 
-    def test_nextshares_rule(self):
-        row = {"Symbol": "ZXYZ", "Security Name": "Some Fund - NextShares", "Test Issue": "N",
-               "ETF": "N", "NextShares": "Y"}
-        self.assertEqual(scan.classify(row), "NextShares")
+    def test_header_with_spaces_and_bom(self):
+        rows = scan.parse_equity_list("\ufeffSYMBOL, NAME OF COMPANY , SERIES\r\nINFY,Infosys Limited,EQ\r\n\r\n")
+        self.assertEqual(rows, [{"SYMBOL": "INFY", "NAME OF COMPANY": "Infosys Limited", "SERIES": "EQ"}])
 
-    def test_not_a_symbol_file(self):
+    def test_not_an_equity_list(self):
         with self.assertRaises(scan.ScanError):
-            scan.parse_symdir("<html>maintenance</html>")
+            scan.parse_equity_list("<html>maintenance</html>")
+        with self.assertRaises(scan.ScanError):
+            scan.parse_equity_list("")
 
 
 class Time(unittest.TestCase):
-    def test_dst_and_clock(self):
-        self.assertEqual(scan.eastern_offset(DT(2026, 3, 8, 6, 59)), -5)
-        self.assertEqual(scan.eastern_offset(DT(2026, 3, 8, 7, 0)), -4)
-        self.assertEqual(scan.eastern_offset(DT(2026, 11, 1, 5, 59)), -4)
-        self.assertEqual(scan.eastern_offset(DT(2026, 11, 1, 6, 0)), -5)
-        self.assertEqual(scan.ts_to_eastern(1792416600), DT(2026, 10, 19, 9, 30))   # TSLA's first bar
-        self.assertEqual(scan.ts_to_eastern(ts("2026-12-01 09:30")), DT(2026, 12, 1, 9, 30))
-        self.assertEqual(scan.parse_now("2026-10-19 10:15"), DT(2026, 10, 19, 14, 15))
-        self.assertEqual(scan.parse_now("2026-12-01 10:15"), DT(2026, 12, 1, 15, 15))
-        self.assertEqual(scan.parse_now("2026-10-19T14:15:00Z"), DT(2026, 10, 19, 14, 15))
+    def test_ist_and_clock(self):
+        self.assertEqual(scan.ts_to_ist(1792416600 - 9 * 3600 - 45 * 60), DT(2026, 10, 19, 9, 15))  # TSLA's first bar
+        self.assertEqual(scan.ts_to_ist(ts("2026-12-01 09:15")), DT(2026, 12, 1, 9, 15))
+        self.assertEqual(scan.parse_now("2026-10-19 10:00"), DT(2026, 10, 19, 4, 30))
+        self.assertEqual(scan.parse_now("2026-12-01 10:00"), DT(2026, 12, 1, 4, 30))   # no DST in India
+        self.assertEqual(scan.parse_now("2026-10-19T04:30:00Z"), DT(2026, 10, 19, 4, 30))
+        self.assertEqual(scan.parse_now("2026-10-19T10:00:00+05:30"), DT(2026, 10, 19, 4, 30))
         self.assertEqual(scan.clock_label(DT(2026, 10, 19, 10, 15)), "10:15 AM")
         self.assertEqual(scan.clock_label(datetime.time(12, 5)), "12:05 PM")
         with self.assertRaises(scan.ScanError):
@@ -130,23 +102,29 @@ class Time(unittest.TestCase):
         with self.assertRaises(scan.ScanError):
             scan.parse_hhmm("25:00")
 
+    def test_nse_calendar(self):
+        self.assertEqual(scan.trading_day(D(2026, 10, 20)), (False, "NSE holiday: Dussehra"))
+        self.assertEqual(scan.trading_day(D(2026, 11, 10))[0], False)       # Diwali-Balipratipada
+        self.assertEqual(scan.trading_day(D(2026, 11, 26)), (True, ""))     # US Thanksgiving: NSE is open
+        self.assertEqual(scan.session(D(2026, 10, 19)), (datetime.time(9, 15), datetime.time(15, 15)))
+
 
 class Spark(unittest.TestCase):
     def test_a_real_spark_answer(self):
         with open(LIVE, encoding="utf-8") as fh:
             text = fh.read()
-        wanted = {scan.to_yahoo(s): s for s in ["AAPL", "TSLA", "BRK.B", "ZZZZQX"]}
+        wanted = {s: s for s in ["AAPL", "TSLA", "BRK-B", "ZZZZQX"]}
         data = scan.parse_spark(text, wanted)
         self.assertEqual(len(data), 19)            # 20 asked; Yahoo silently drops the made-up ZZZZQX
         self.assertNotIn("ZZZZQX", data)
-        self.assertIn("BRK.B", data)               # BRK-B comes back as ours
+        self.assertIn("BRK-B", data)               # BRK-B.NS comes back as ours
         t = data["TSLA"]
         self.assertEqual(len(t["t"]), 65)
         self.assertIsNone(t["h"])                  # spark is closes only
         self.assertEqual(t["c"][-1], 368.06)
         self.assertEqual(t["meta"]["regularMarketVolume"], 38651173)
         self.assertEqual(data["AMC"]["meta"]["regularMarketPrice"], 2.98)
-        closes = scan.daily_closes(t, scan.parse_now("2026-10-20 09:14"))
+        closes = scan.daily_closes(t, scan.parse_now("2026-10-21 09:00"))
         self.assertEqual(closes[-1], (D(2026, 10, 19), 368.06))
         # the same answer read during Monday's session: Monday's bar is still in progress
         closes = scan.daily_closes(t, scan.parse_now("2026-10-19 12:00"))
@@ -163,9 +141,12 @@ class Spark(unittest.TestCase):
             scan.parse_spark('{"chart":{}}')
 
     def test_urls(self):
-        self.assertEqual(scan.spark_path(["BRK.B", "tsla"], "3mo", "1d"),
-                         "/v7/finance/spark?symbols=BRK-B,TSLA&range=3mo&interval=1d")
-        self.assertEqual(scan.chart_path("TSLA", "1d", "5m"), "/v8/finance/chart/TSLA?range=1d&interval=5m")
+        self.assertEqual(scan.spark_path(["BAJAJ-AUTO", "reliance", "M&M"], "3mo", "1d"),
+                         "/v7/finance/spark?symbols=BAJAJ-AUTO.NS,RELIANCE.NS,M%26M.NS&range=3mo&interval=1d")
+        self.assertEqual(scan.chart_path("TSLA", "1d", "5m"), "/v8/finance/chart/TSLA.NS?range=1d&interval=5m")
+        self.assertEqual(scan.chart_path("RELIANCE.NS", "1d", "5m"), "/v8/finance/chart/RELIANCE.NS?range=1d&interval=5m")
+        self.assertEqual(scan.nse_symbol("M%26M.NS"), "M&M")
+        self.assertEqual(scan.nse_symbol("infy.bo"), "INFY")
 
 
 class Network(unittest.TestCase):
@@ -208,7 +189,7 @@ class Network(unittest.TestCase):
 
     def test_429_for_good_is_reported_as_partial(self):
         self.answers([200] + [429] * 10)
-        syms = ["AAPL", "TSLA", "NVDA", "BRK.B", "AMC", "ZZZZQX", "MSFT", "AMZN", "META", "GOOGL", "PLTR", "AMD",
+        syms = ["AAPL", "TSLA", "NVDA", "BRK-B", "AMC", "ZZZZQX", "MSFT", "AMZN", "META", "GOOGL", "PLTR", "AMD",
                 "INTC", "F", "BAC", "KO", "PLUG", "SOFI", "RIVN", "LCID"] + ["X%02d" % i for i in range(20)]
         data, failed = scan.fetch_spark(syms, "3mo", "1d", 0.3)
         self.assertEqual(len(data), 19)
@@ -216,7 +197,7 @@ class Network(unittest.TestCase):
         self.assertEqual(len(failed), 21)
         self.assertIn("HTTP 429", failed["X00"])
         self.assertEqual(self.sleeps, [0.3, scan.BACKOFF])  # a pause between batches, one backoff
-        hits, counts, _ = scan.scan_daily(data, syms, scan.parse_now("2026-10-20 09:14"), 5, 1000000)
+        hits, counts, _ = scan.scan_daily(data, syms, scan.parse_now("2026-10-21 09:00"), 5, 1000000)
         self.assertEqual(counts["requested"], 40)
         self.assertEqual(counts["fetched"], 19)
 
@@ -269,27 +250,31 @@ class Daily(unittest.TestCase):
 
     def test_the_in_progress_bar_is_dropped(self):
         before = scan.scan_daily(self.data, self.syms, scan.parse_now("2026-10-19 09:00"), 0, 0)
-        during = scan.scan_daily(self.data, self.syms, scan.parse_now("2026-10-19 10:50"), 0, 0)
+        during = scan.scan_daily(self.data, self.syms, scan.parse_now("2026-10-19 10:35"), 0, 0)
         self.assertEqual(before, during)
-        bars = scan.daily_closes(self.data["TSLA"], scan.parse_now("2026-10-19 15:59"))
+        bars = scan.daily_closes(self.data["TSLA"], scan.parse_now("2026-10-19 15:44"))
         self.assertEqual(bars[-1], (D(2026, 10, 16), 354.7200012207031))
-        bars = scan.daily_closes(self.data["TSLA"], scan.parse_now("2026-10-19 16:00"))
+        bars = scan.daily_closes(self.data["TSLA"], scan.parse_now("2026-10-19 15:45"))
         self.assertEqual(bars[-1], (D(2026, 10, 19), 365.7950134277344))
 
-    def test_half_day_bar_completes_at_one(self):
-        s = {"t": [ts("2026-11-25 09:30"), ts("2026-11-27 09:30")], "c": [10.0, 11.0], "meta": {}}
-        self.assertEqual(len(scan.daily_closes(s, scan.parse_now("2026-11-27 12:59"))), 1)
-        self.assertEqual(len(scan.daily_closes(s, scan.parse_now("2026-11-27 13:00"))), 2)
+    def test_todays_bar_counts_once_the_close_is_set(self):
+        # NSE closes at 3:30 PM and its closing price lands after: today's bar counts from 3:45
+        s = {"t": [ts("2026-11-26 09:15"), ts("2026-11-27 09:15")], "c": [10.0, 11.0], "meta": {}}
+        self.assertEqual(len(scan.daily_closes(s, scan.parse_now("2026-11-27 15:30"))), 1)
+        self.assertEqual(len(scan.daily_closes(s, scan.parse_now("2026-11-27 15:45"))), 2)
+        # a holiday: the last bar is complete all day
+        s = {"t": [ts("2026-11-09 09:15")], "c": [10.0], "meta": {}}
+        self.assertEqual(len(scan.daily_closes(s, scan.parse_now("2026-11-10 11:00"))), 1)
 
     def test_liquidity_filter(self):
-        # meta is Yahoo's as of 10:50 AM Monday, so the volume is the day's so far
-        hits, counts, _ = scan.scan_daily(self.data, self.syms, scan.parse_now("2026-10-19 10:50"), 5, 1000000)
+        # meta is Yahoo's as of 10:35 AM Monday, so the volume is the day's so far
+        hits, counts, _ = scan.scan_daily(self.data, self.syms, scan.parse_now("2026-10-19 10:35"), 5, 1000000)
         self.assertEqual(sorted(h["symbol"] for h in hits), ["BAC", "CCL", "F", "JPM", "KO", "RIVN", "XOM"])
-        self.assertEqual(counts["illiquid"], 8)     # PLUG under $5; BLK, CI, HD, RCL, GE, MS, PNC under 1M so far
+        self.assertEqual(counts["illiquid"], 8)     # PLUG under 5; BLK, CI, HD, RCL, GE, MS, PNC under 1M so far
         self.assertEqual(counts["scanned"], 11)
 
     def test_short_and_empty_charts(self):
-        s = {"t": [ts("2026-10-%02d 09:30" % d) for d in range(1, 11)], "c": [10.0] * 10,
+        s = {"t": [ts("2026-10-%02d 09:15" % d) for d in range(1, 11)], "c": [10.0] * 10,
              "meta": {"regularMarketPrice": 10, "regularMarketVolume": 5000000}}
         hits, counts, last = scan.scan_daily({"X": s, "E": {"t": [], "c": [], "meta": {}}}, ["X", "E", "GONE"],
                                              scan.parse_now("2026-10-20 09:00"), 5, 1000000)
@@ -312,50 +297,50 @@ class Orb(unittest.TestCase):
         cls.syms = sorted(set(cls.data) | set(cls.errors))
 
     def scan_at(self, now, min_price=0, syms=None, or_minutes=15):
-        day, cutoff = scan.orb_window(scan.parse_now(now), None, or_minutes, datetime.time(15, 30))
+        day, cutoff = scan.orb_window(scan.parse_now(now), None, or_minutes, datetime.time(14, 45))
         return scan.scan_orb(self.data, syms or self.syms, day, cutoff, or_minutes, min_price, 0)
 
-    def test_the_reel_scan_at_1015(self):
-        hits, counts, failed = self.scan_at("2026-10-19 10:15")
+    def test_the_reel_scan_at_1000(self):
+        hits, counts, failed = self.scan_at("2026-10-19 10:00")
         self.assertEqual(len(self.syms), 234)
         self.assertEqual(counts["scanned"], 231)          # usable charts
         self.assertEqual(len(hits), 42)
         self.assertEqual(self.errors, {"SQ": "no data for SQ: No data found, symbol may be delisted"})
         self.assertEqual(counts["unusable"], 2)            # WBD (no bars), PARA (missing bars)
         tsla = [h for h in hits if h["symbol"] == "TSLA"][0]
-        self.assertEqual(tsla, {"symbol": "TSLA", "setups": ["orb"], "price": 364.18, "at": "10:15 AM",
-                                "bar_start": "10:10", "bar_index": 8, "or_high": 362.18, "or_low": 354.47,
+        self.assertEqual(tsla, {"symbol": "TSLA", "setups": ["orb"], "price": 364.18, "at": "10:00 AM",
+                                "bar_start": "09:55", "bar_index": 8, "or_high": 362.18, "or_low": 354.47,
                                 "pct_over": 0.55})
         self.assertEqual(hits[0]["symbol"], "AMC")         # sorted by time, then symbol
         self.assertEqual([h["at"] for h in hits], sorted([h["at"] for h in hits], key=lambda x: scan.parse_hhmm(
             x[:-3]).hour % 12 * 60 + int(x[-5:-3])))
-        self.assertEqual(sum(1 for h in hits if h["at"] == "10:15 AM"), 11)
+        self.assertEqual(sum(1 for h in hits if h["at"] == "10:00 AM"), 11)
         lly = [h for h in hits if h["symbol"] == "LLY"][0]
         self.assertEqual((lly["price"], lly["or_high"], lly["pct_over"]), (1255.0, 1254.99, 0.0))
 
     def test_price_floor(self):
-        hits, counts, _ = self.scan_at("2026-10-19 10:15", min_price=5)
-        self.assertEqual(len(hits), 41)                    # AMC at $2.97 drops out
+        hits, counts, _ = self.scan_at("2026-10-19 10:00", min_price=5)
+        self.assertEqual(len(hits), 41)                    # AMC at 2.97 drops out
         self.assertEqual(counts["illiquid"], 9)
         self.assertNotIn("AMC", [h["symbol"] for h in hits])
 
     def test_in_progress_bar_and_no_breakout_yet(self):
-        hits, _, _ = self.scan_at("2026-10-19 10:14", syms=["TSLA"])
-        self.assertEqual(hits, [])                         # the 10:10 bar is not done until 10:15
-        hits, _, _ = self.scan_at("2026-10-19 10:15", syms=["TSLA"])
-        self.assertEqual(hits[0]["at"], "10:15 AM")
+        hits, _, _ = self.scan_at("2026-10-19 09:59", syms=["TSLA"])
+        self.assertEqual(hits, [])                         # the 9:55 bar is not done until 10:00
+        hits, _, _ = self.scan_at("2026-10-19 10:00", syms=["TSLA"])
+        self.assertEqual(hits[0]["at"], "10:00 AM")
 
     def test_the_live_tick_is_dropped(self):
         s = self.data["TSLA"]
-        self.assertEqual(scan.ts_to_eastern(s["t"][-1]), DT(2026, 10, 19, 10, 58, 7))   # off the grid
-        bars = scan.session_bars(s, D(2026, 10, 19), DT(2026, 10, 19, 10, 59))
-        self.assertEqual(len(bars), 17)                    # 9:30 to 10:50; 10:55 in progress, the tick dropped
-        self.assertTrue(scan.usable(bars, D(2026, 10, 19), DT(2026, 10, 19, 10, 59), 3))
-        hits, _, _ = self.scan_at("2026-10-19 11:00", syms=["TSLA"])
+        self.assertEqual(scan.ts_to_ist(s["t"][-1]), DT(2026, 10, 19, 10, 43, 7))   # off the grid
+        bars = scan.session_bars(s, D(2026, 10, 19), DT(2026, 10, 19, 10, 44))
+        self.assertEqual(len(bars), 17)                    # 9:15 to 10:35; 10:40 in progress, the tick dropped
+        self.assertTrue(scan.usable(bars, D(2026, 10, 19), DT(2026, 10, 19, 10, 44), 3))
+        hits, _, _ = self.scan_at("2026-10-19 10:45", syms=["TSLA"])
         self.assertEqual(hits[0]["price"], 364.18)         # still the first close above the range
 
     def test_stage_one_is_a_necessary_condition(self):
-        day, cut = D(2026, 10, 19), DT(2026, 10, 19, 10, 15)
+        day, cut = D(2026, 10, 19), DT(2026, 10, 19, 10, 0)
         for sym, s in self.data.items():
             bars = scan.session_bars(s, day, cut)
             if scan.usable(bars, day, cut, 3) and scan.orb_hit(bars, 3):
@@ -368,7 +353,7 @@ class Orb(unittest.TestCase):
         def confirm(sym):
             asked.append(sym)
             return self.data[sym]
-        hits, counts, failed = scan.scan_orb(spark_like, self.syms, D(2026, 10, 19), DT(2026, 10, 19, 10, 15), 15,
+        hits, counts, failed = scan.scan_orb(spark_like, self.syms, D(2026, 10, 19), DT(2026, 10, 19, 10, 0), 15,
                                              0, 0, confirm)
         self.assertEqual(len(hits), 42)
         self.assertEqual(counts["candidates"], len(asked))
@@ -377,85 +362,101 @@ class Orb(unittest.TestCase):
         def broken(sym):
             raise scan.ScanError("Yahoo answered HTTP 429 for /v8/finance/chart/%s" % sym)
         hits, counts, failed = scan.scan_orb(spark_like, ["TSLA", "KO"], D(2026, 10, 19),
-                                             DT(2026, 10, 19, 10, 15), 15, 0, 0, broken)
+                                             DT(2026, 10, 19, 10, 0), 15, 0, 0, broken)
         self.assertEqual(hits, [])
         self.assertIn("429", failed["TSLA"])
 
     def test_a_missing_bar_makes_a_chart_unusable(self):
-        s = bars_series("2026-10-20", [10, 10.2, 10.1, None, 10.5, 10.6, 10.7, 10.8, 10.9])
-        bars = scan.session_bars(s, D(2026, 10, 20), DT(2026, 10, 20, 10, 15))
-        self.assertFalse(scan.usable(bars, D(2026, 10, 20), DT(2026, 10, 20, 10, 15), 3))
+        s = bars_series("2026-10-21", [10, 10.2, 10.1, None, 10.5, 10.6, 10.7, 10.8, 10.9])
+        bars = scan.session_bars(s, D(2026, 10, 21), DT(2026, 10, 21, 10, 0))
+        self.assertFalse(scan.usable(bars, D(2026, 10, 21), DT(2026, 10, 21, 10, 0), 3))
 
-    def test_winter_time_half_day_and_a_30_minute_range(self):
-        # Fri Nov 27 2026: standard time (UTC-5) and a 1:00 PM close
+    def test_a_30_minute_range_and_the_315_end(self):
         closes = [100, 101, 100.5, 100.8, 101.2, 100.9, 101.5] + [101.0] * 40
         s = bars_series("2026-11-27", closes, highs=[c + 0.2 for c in closes])
         hits, counts, _ = scan.scan_orb({"X": s}, ["X"], D(2026, 11, 27), DT(2026, 11, 27, 12, 0), 30, 0, 0)
         self.assertEqual(counts["scanned"], 1)
-        self.assertEqual(hits[0]["at"], "10:05 AM")         # range 9:30 to 10:00 (high 101.4), 10:00 bar 101.5
+        self.assertEqual(hits[0]["at"], "9:50 AM")         # range 9:15 to 9:45 (high 101.4), the 9:45 bar 101.5
         self.assertEqual(hits[0]["or_high"], 101.4)
         bars = scan.session_bars(s, D(2026, 11, 27), DT(2026, 11, 27, 12, 59))
-        self.assertEqual(scan.ts_to_eastern(s["t"][0]), DT(2026, 11, 27, 9, 30))
-        self.assertEqual(len(bars), 41)                    # 9:30 to 12:50 done at 12:59; bars after 1:00 dropped
+        self.assertEqual(scan.ts_to_ist(s["t"][0]), DT(2026, 11, 27, 9, 15))
+        self.assertEqual(len(bars), 44)                    # 9:15 to 12:50 done at 12:59
         with self.assertRaises(scan.ScanError) as cm:
-            scan.orb_window(scan.parse_now("2026-11-27 13:10"), None, 15, datetime.time(15, 30))
-        self.assertIn("closed at 1:00 PM", str(cm.exception))
+            scan.orb_window(scan.parse_now("2026-11-27 15:20"), None, 15, datetime.time(14, 45))
+        self.assertIn("closed at 3:15 PM", str(cm.exception))
+        self.assertIn("NSE itself closes at 3:30 PM", str(cm.exception))
+
+    def test_real_nse_day_drops_the_closing_session(self):
+        # RELIANCE, Fri Nov 27 2026, as Yahoo serves NSE: a 0-volume 9:15 bar, a 3:15 stub,
+        # an empty 3:20 bar and the 3:25 closing print
+        with open(RELIANCE, encoding="utf-8") as fh:
+            s = scan.parse_chart(fh.read(), "RELIANCE")
+        self.assertEqual(s["meta"]["symbol"], "RELIANCE.NS")
+        day = D(2026, 11, 27)
+        bars = scan.session_bars(s, day, DT(2026, 11, 27, 15, 30))
+        self.assertEqual(len(bars), 72)                    # 9:15 to 3:10, every slot
+        self.assertEqual((bars[0]["start"].strftime("%H:%M"), bars[-1]["start"].strftime("%H:%M")), ("09:15", "15:10"))
+        self.assertEqual(bars[0]["v"], 0)
+        self.assertTrue(scan.usable(bars, day, DT(2026, 11, 27, 15, 30), 3))
+        self.assertIsNone(scan.orb_hit(bars, 3))           # never closed above 1,397.90 that day
+        hits, counts, _ = scan.scan_orb({"RELIANCE": s}, ["RELIANCE"], day, DT(2026, 11, 27, 10, 0), 15, 50, 0)
+        self.assertEqual((hits, counts["scanned"]), ([], 1))
 
     def test_window_messages(self):
-        until = datetime.time(15, 30)
+        until = datetime.time(14, 45)
 
         def msg(now, at=None, until=until):
             with self.assertRaises(scan.ScanError) as cm:
                 scan.orb_window(scan.parse_now(now), at, 15, until)
             return str(cm.exception)
-        self.assertIn("weekend", msg("2026-10-17 10:15"))
-        self.assertIn("Thanksgiving", msg("2026-11-26 10:15"))
-        self.assertIn("Run orb again after 9:50 AM", msg("2026-10-19 09:40"))
-        self.assertIn("Run orb again after 9:50 AM", msg("2026-10-19 09:47"))
-        self.assertIn("expired", msg("2026-10-19 15:45"))
-        self.assertIn("expired", msg("2026-10-19 11:30", until=datetime.time(11, 0)))
-        self.assertIn("closed at 4:00 PM", msg("2026-10-19 16:30"))
-        self.assertIn("later than now", msg("2026-10-19 10:00", at=datetime.time(10, 15)))
-        self.assertIn("after the 4:00 PM close", msg("2026-10-19 17:00", at=datetime.time(16, 30)))
-        self.assertEqual(scan.orb_window(scan.parse_now("2026-10-19 16:30"), datetime.time(10, 15), 15, until),
-                         (D(2026, 10, 19), DT(2026, 10, 19, 10, 15)))
-        self.assertEqual(scan.orb_window(scan.parse_now("2026-10-19 09:50"), None, 15, until)[1],
-                         DT(2026, 10, 19, 9, 50))
+        self.assertIn("weekend", msg("2026-10-17 10:00"))
+        self.assertIn("NSE holiday: Prakash Gurpurb", msg("2026-11-24 10:00"))
+        self.assertIn("Run orb again after 9:35 AM", msg("2026-10-19 09:25"))
+        self.assertIn("Run orb again after 9:35 AM", msg("2026-10-19 09:32"))
+        self.assertIn("expired", msg("2026-10-19 15:00"))
+        self.assertIn("expired", msg("2026-10-19 11:15", until=datetime.time(10, 45)))
+        self.assertIn("closed at 3:15 PM", msg("2026-10-19 15:30"))
+        self.assertIn("later than now", msg("2026-10-19 09:45", at=datetime.time(10, 0)))
+        self.assertIn("after the 3:15 PM end of the trading window", msg("2026-10-19 16:00", at=datetime.time(15, 20)))
+        self.assertEqual(scan.orb_window(scan.parse_now("2026-10-19 15:30"), datetime.time(10, 0), 15, until),
+                         (D(2026, 10, 19), DT(2026, 10, 19, 10, 0)))
+        self.assertEqual(scan.orb_window(scan.parse_now("2026-10-19 09:35"), None, 15, until)[1],
+                         DT(2026, 10, 19, 9, 35))
         with self.assertRaises(scan.ScanError):
-            scan.orb_window(scan.parse_now("2026-10-19 10:15"), None, 7, until)
+            scan.orb_window(scan.parse_now("2026-10-19 10:00"), None, 7, until)
 
 
 class LiveFiveMinute(unittest.TestCase):
-    """A real spark 5-minute answer and TSLA's v8 chart, fetched at 10:01:47 AM ET on Tue Oct 20 2026."""
+    """A spark 5-minute answer and TSLA's v8 chart "fetched" at 9:46:47 AM IST on Wed Oct 21 2026."""
 
     def setUp(self):
         with open(SPARK5, encoding="utf-8") as fh:
             self.spark = scan.parse_spark(fh.read())
         with open(TSLA5, encoding="utf-8") as fh:
             self.v8 = scan.parse_chart(fh.read(), "TSLA")
-        self.now = scan.parse_now("2026-10-20T14:01:48Z")
+        self.now = scan.parse_now("2026-10-21T04:16:48Z")
 
     def test_in_progress_bar_and_live_tick_are_dropped(self):
         self.assertEqual(len(self.spark), 20)
-        self.assertIn("BRK.B", self.spark)
+        self.assertIn("BRK-B", self.spark)
         t = self.spark["TSLA"]
-        self.assertEqual(len(t["t"]), 8)                   # 9:30 ... 10:00 (in progress) + the 10:01:47 tick
-        self.assertEqual(scan.ts_to_eastern(t["t"][-1]), DT(2026, 10, 20, 10, 1, 47))
-        day, cut = scan.orb_window(self.now, None, 15, datetime.time(15, 30))
-        self.assertEqual(cut, DT(2026, 10, 20, 10, 1))
+        self.assertEqual(len(t["t"]), 8)                   # 9:15 ... 9:45 (in progress) + the 9:46:47 tick
+        self.assertEqual(scan.ts_to_ist(t["t"][-1]), DT(2026, 10, 21, 9, 46, 47))
+        day, cut = scan.orb_window(self.now, None, 15, datetime.time(14, 45))
+        self.assertEqual(cut, DT(2026, 10, 21, 9, 46))
         bars = scan.session_bars(t, day, cut)
-        self.assertEqual([b["start"].strftime("%H:%M") for b in bars], ["09:30", "09:35", "09:40", "09:45",
-                                                                         "09:50", "09:55"])
+        self.assertEqual([b["start"].strftime("%H:%M") for b in bars], ["09:15", "09:20", "09:25", "09:30",
+                                                                         "09:35", "09:40"])
         self.assertEqual(len(scan.session_bars(self.v8, day, cut)), 6)
 
-    def test_tsla_broke_its_range_at_ten(self):
-        day, cut = scan.orb_window(self.now, None, 15, datetime.time(15, 30))
+    def test_tsla_broke_its_range_at_945(self):
+        day, cut = scan.orb_window(self.now, None, 15, datetime.time(14, 45))
         hits, counts, failed = scan.scan_orb(self.spark, ["TSLA", "AMC"], day, cut, 15, 5, 0, lambda s: self.v8)
-        # range 9:30 to 9:45: high 370.49 (the 9:30 bar), low 363.64; the 9:55 bar closed 370.585
-        self.assertEqual(hits, [{"symbol": "TSLA", "setups": ["orb"], "price": 370.58, "at": "10:00 AM",
-                                 "bar_start": "09:55", "bar_index": 5, "or_high": 370.49, "or_low": 363.64,
+        # range 9:15 to 9:30: high 370.49 (the 9:15 bar), low 363.64; the 9:40 bar closed 370.585
+        self.assertEqual(hits, [{"symbol": "TSLA", "setups": ["orb"], "price": 370.58, "at": "9:45 AM",
+                                 "bar_start": "09:40", "bar_index": 5, "or_high": 370.49, "or_low": 363.64,
                                  "pct_over": 0.03}])
-        self.assertEqual(counts["illiquid"], 1)            # AMC under the $5 floor
+        self.assertEqual(counts["illiquid"], 1)            # AMC under the 5 floor
 
     def test_stage_two_cap_takes_the_most_traded(self):
         data, _ = scan.load_offline(WALL)
@@ -465,10 +466,10 @@ class LiveFiveMinute(unittest.TestCase):
         def confirm(sym):
             asked.append(sym)
             return data[sym]
-        day, cut = D(2026, 10, 19), DT(2026, 10, 19, 10, 15)
+        day, cut = D(2026, 10, 19), DT(2026, 10, 19, 10, 0)
         hits, counts, _ = scan.scan_orb(spark_like, sorted(data), day, cut, 15, 0, 0, confirm, max_confirm=10)
         self.assertEqual((counts["confirmed"], counts["unconfirmed"]), (10, counts["candidates"] - 10))
-        self.assertIn("TSLA", asked)                       # the most dollars traded by 10:15
+        self.assertIn("TSLA", asked)                       # the most traded by 10:00
         self.assertLessEqual(len(hits), 10)
         hits_all, _, _ = scan.scan_orb(spark_like, sorted(data), day, cut, 15, 0, 0, confirm, max_confirm=0)
         self.assertEqual(len(hits_all), 42)
@@ -491,43 +492,48 @@ class Cli(unittest.TestCase):
 
     def test_universe_daily_orb_end_to_end(self):
         uni = os.path.join(self.t, "universe.txt")
-        code, text, _ = run(["universe", "--offline", SYMDIR, "--out", uni])
+        code, text, _ = run(["universe", "--offline", EQUITY, "--out", uni])
         self.assertEqual(code, 0)
-        self.assertIn("Kept 17 US-listed", text)
+        self.assertIn("Kept 6 EQ-series stocks", text)
+        self.assertIn("Dropped: 1 series BE, 1 series BZ.", text)
         with open(uni, encoding="utf-8") as fh:
             lines = fh.read().splitlines()
-        self.assertEqual(len(lines), 17)
-        self.assertIn("BRK.B|Berkshire Hathaway Inc. New Common Stock", lines)
+        self.assertEqual(len(lines), 6)
+        self.assertIn("M&M|Mahindra & Mahindra Limited", lines)
+        code, _, _ = run(["universe", "--offline", os.path.dirname(EQUITY), "--no-write"])  # a folder works too
+        self.assertEqual(code, 1)                          # ...when it holds EQUITY_L.csv (this one does not)
 
-        # daily over that universe with the fixture charts: only KO and TSLA are in both, so partial
+        # daily over that universe plus KO and TSLA, with the fixture charts: only those two have charts
+        with open(uni, "a", encoding="utf-8") as fh:
+            fh.write("KO|The Coca-Cola Company\nTSLA|Tesla, Inc.\n")
         code, text, _ = run(["daily", "--universe", uni, "--offline", DAILY, "--now", "2026-10-19 09:00",
                              "--out", self.wl, "--min-volume", "0"])
         self.assertEqual(code, 0)
-        self.assertIn("Fetched 2 of 17 charts (15 failed or had no data)", text)
+        self.assertIn("Fetched 2 of 8 charts (6 failed or had no data)", text)
         doc = self.read(self.wl)
-        self.assertEqual((doc["mode"], doc["universe"], doc["scanned"], doc["failed"]), ("daily", 17, 2, 15))
+        self.assertEqual((doc["mode"], doc["universe"], doc["scanned"], doc["failed"]), ("daily", 8, 2, 6))
         self.assertEqual(doc["hits"], [{"symbol": "KO", "setups": ["breakout_20d"], "price": 93.9,
                                         "close_date": "2026-10-16", "rsi": 75.3, "volume": 3680307}])
         self.assertEqual(doc["as_of"], "2026-10-16 close")
 
-        # the reel's 10:15 scan
-        code, text, _ = run(["orb", "--offline", WALL, "--now", "2026-10-19 10:15", "--min-price", "0",
+        # the reel's scan, at 10:00 AM IST on the NSE clock
+        code, text, _ = run(["orb", "--offline", WALL, "--now", "2026-10-19 10:00", "--min-price", "0",
                              "--out", self.wl])
         self.assertEqual(code, 0)
-        self.assertIn("42 of 231 charts closed above their opening-range high by 10:15 AM", text)
-        self.assertIn("10:15 AM  TSLA      $364.18  range 354.47 to 362.18  +0.55% over", text)
+        self.assertIn("42 of 231 charts closed above their opening-range high by 10:00 AM", text)
+        self.assertIn("10:00 AM  TSLA    Rs 364.18  range 354.47 to 362.18  +0.55% over", text)
         self.assertIn("not a list of stocks to buy", text)
         doc = self.read(self.wl)
         self.assertEqual({k: doc[k] for k in ("created_by", "created_at", "mode", "as_of", "universe", "scanned",
                                               "source")},
-                         {"created_by": "trader-scanner", "created_at": "2026-10-19T14:15:00Z", "mode": "orb",
-                          "as_of": "2026-10-19 10:15 ET", "universe": 234, "scanned": 231, "source": "yahoo"})
+                         {"created_by": "trader-scanner", "created_at": "2026-10-19T04:30:00Z", "mode": "orb",
+                          "as_of": "2026-10-19 10:00 IST", "universe": 234, "scanned": 231, "source": "yahoo"})
         self.assertEqual(len(doc["hits"]), 42)
-        self.assertIn({"symbol": "TSLA", "setups": ["orb"], "price": 364.18, "at": "10:15 AM", "bar_start": "10:10",
+        self.assertIn({"symbol": "TSLA", "setups": ["orb"], "price": 364.18, "at": "10:00 AM", "bar_start": "09:55",
                        "bar_index": 8, "or_high": 362.18, "or_low": 354.47, "pct_over": 0.55}, doc["hits"])
 
         # the hits read back as a watchlist, with --at instead of --now
-        code, text, _ = run(["orb", "--offline", WALL, "--at", "10:15", "--watchlist", self.wl, "--min-price", "0",
+        code, text, _ = run(["orb", "--offline", WALL, "--at", "10:00", "--watchlist", self.wl, "--min-price", "0",
                              "--json", "--no-write"])
         self.assertEqual(code, 0)
         out = json.loads(text)
@@ -543,52 +549,52 @@ class Cli(unittest.TestCase):
             if path.startswith("/v7/finance/spark"):
                 res = []
                 for y in path.split("symbols=")[1].split("&")[0].split(","):
-                    r = ((bundle.get(y.replace("-", ".")) or {}).get("chart") or {}).get("result")
+                    r = ((bundle.get(scan.nse_symbol(y)) or {}).get("chart") or {}).get("result")
                     if r:
                         closes = r[0]["indicators"]["quote"][0].get("close", [])
                         res.append({"symbol": y, "response": [dict(r[0], indicators={"quote": [{"close": closes}]})]})
                 return json.dumps({"spark": {"result": res, "error": None}})
-            return json.dumps(bundle[path.split("/chart/")[1].split("?")[0].replace("-", ".")])
+            return json.dumps(bundle[scan.nse_symbol(path.split("/chart/")[1].split("?")[0])])
         old_get, old_sleep, real_now = scan.yahoo_get, scan.SLEEP, scan.parse_now
         scan.yahoo_get, scan.SLEEP = get, (lambda s: None)
-        scan.parse_now = lambda text: real_now(text or "2026-10-19 10:20")  # the machine clock, pinned
+        scan.parse_now = lambda text: real_now(text or "2026-10-19 10:05")  # the machine clock, pinned
         uni = os.path.join(self.d, "u.txt")
         with open(uni, "w") as fh:
             fh.write("\n".join(sorted(bundle)) + "\n")
         try:
-            code, text, _ = run(["orb", "--universe", uni, "--now", "2026-10-19 10:15", "--min-price", "0",
+            code, text, _ = run(["orb", "--universe", uni, "--now", "2026-10-19 10:00", "--min-price", "0",
                                  "--max-confirm", "10", "--no-write"])
         finally:
             scan.yahoo_get, scan.SLEEP, scan.parse_now = old_get, old_sleep, real_now
         self.assertEqual(code, 0)
         self.assertIn("231 usable; 95 candidates, 10 confirmed", text)
         self.assertIn("PARTIAL: 85 more candidates were not checked", text)
-        self.assertIn("5 of the 10 checked charts closed above their opening-range high by 10:15 AM", text)
+        self.assertIn("5 of the 10 checked charts closed above their opening-range high by 10:00 AM", text)
         self.assertEqual(sum(1 for c in calls if c.startswith("/v8/")), 10)
         self.assertEqual(sum(1 for c in calls if c.startswith("/v7/")), 12)   # 234 symbols, 20 a request
         self.assertTrue(all("range=1d&interval=5m" in c for c in calls))
 
     def test_plain_messages_and_exit_codes(self):
-        code, _, err = run(["orb", "--offline", WALL, "--now", "2026-10-17 10:15", "--out", self.wl])
+        code, _, err = run(["orb", "--offline", WALL, "--now", "2026-10-17 10:00", "--out", self.wl])
         self.assertEqual(code, 1)
         self.assertIn("No session on Sat 2026-10-17 (weekend)", err)
         self.assertNotIn("Traceback", err)
         self.assertFalse(os.path.exists(self.wl))
-        code, _, err = run(["orb", "--offline", WALL, "--now", "2026-10-19 09:44", "--out", self.wl])
-        self.assertIn("after 9:50 AM", err)
+        code, _, err = run(["orb", "--offline", WALL, "--now", "2026-10-19 09:29", "--out", self.wl])
+        self.assertIn("after 9:35 AM", err)
         cfg = os.path.join(self.t, "config.json")
         os.makedirs(self.t)
         with open(cfg, "w") as fh:
-            json.dump({"no_entries_after": "10:00"}, fh)
-        code, _, err = run(["orb", "--offline", WALL, "--now", "2026-10-19 10:15", "--config", cfg])
+            json.dump({"no_entries_after": "09:45"}, fh)
+        code, _, err = run(["orb", "--offline", WALL, "--now", "2026-10-19 10:00", "--config", cfg])
         self.assertEqual(code, 1)
         self.assertIn("expired", err)
         code, _, err = run(["orb", "--offline", WALL])
         self.assertIn("--at HH:MM", err)
-        code, text, _ = run(["orb", "--offline", WALL, "--now", "2026-10-19 10:10", "--symbols", "TSLA",
+        code, text, _ = run(["orb", "--offline", WALL, "--now", "2026-10-19 09:55", "--symbols", "TSLA",
                              "--out", self.wl])
         self.assertEqual(code, 1)                          # no breakout yet, but the empty list is written
-        self.assertIn("No chart closed above its opening-range high by 10:10 AM", text)
+        self.assertIn("No chart closed above its opening-range high by 9:55 AM", text)
         self.assertEqual(self.read(self.wl)["hits"], [])
         code, _, err = run(["daily", "--universe", os.path.join(self.d, "nope.txt")])
         self.assertEqual(code, 1)
@@ -610,7 +616,7 @@ class Cli(unittest.TestCase):
         for sym in ("TSLA", "AAPL", "KO", "SQ"):
             with open(os.path.join(folder, sym + ".json"), "w") as fh:
                 json.dump(bundle[sym], fh)
-        code, text, _ = run(["orb", "--offline", folder, "--now", "2026-10-19 10:15", "--no-write", "--json"])
+        code, text, _ = run(["orb", "--offline", folder, "--now", "2026-10-19 10:00", "--no-write", "--json"])
         out = json.loads(text)
         self.assertEqual((out["universe"], out["scanned"], out["failed"]), (4, 3, 1))
         self.assertEqual([h["symbol"] for h in out["hits"]], ["AAPL", "TSLA"])

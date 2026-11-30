@@ -10,7 +10,8 @@ from _load import FIX, load
 
 news = load("trader-news", "news")
 DIR = os.path.join(FIX, "trader-news")
-NOW = "2026-10-14T00:00:00+00:00"
+NOW = "2026-11-30T05:00:00+00:00"  # Monday 30 Nov 2026, 10:30 IST
+NAMES = {"RELIANCE": "Reliance Industries Limited", "TCS": "Tata Consultancy Services Limited"}
 
 
 def raw(name):
@@ -26,178 +27,208 @@ def run(args):
 
 
 class Feeds(unittest.TestCase):
-    def test_yahoo_rss(self):
-        items = news.parse_rss(raw("yahoo-AAPL.xml"), "AAPL")
-        self.assertEqual(len(items), 6)
+    def test_google_news_rss(self):
+        items = news.parse_rss(raw("google-RELIANCE.xml"), "RELIANCE")
+        self.assertEqual(len(items), 3)
         first = items[0]
-        self.assertEqual(first["title"], "Apple may have a way to dominate the smart home space")
-        self.assertEqual(first["time"], datetime.datetime(2026, 10, 13, 19, 46, 52,
+        # Google's " - TradingView" suffix moves into the source column
+        self.assertEqual(first["title"],
+                         "Weekly Recap: Coal-to-gas investment pledge and positive RELIANCE outlook")
+        self.assertEqual(first["source"], "TradingView")
+        self.assertEqual(first["time"], datetime.datetime(2026, 11, 30, 1, 0,
                                                           tzinfo=datetime.timezone.utc))
-        self.assertTrue(first["link"].startswith("https://finance.yahoo.com/"))
+        self.assertTrue(first["link"].startswith("https://news.google.com/"))
         self.assertTrue(first["id"].startswith("rss:"))
+        self.assertNotIn("<a", first["summary"])
 
-    def test_sec_atom_8k(self):
-        items = news.parse_sec_atom(raw("sec-8-K-0000320193.xml"), "AAPL")
-        self.assertEqual([i["form"] for i in items], ["8-K/A", "8-K", "8-K"])
-        earn = items[1]
-        self.assertEqual(earn["items"], ["2.02", "9.01"])
-        self.assertTrue(earn["important"])
-        self.assertEqual(earn["title"], "Apple Inc. filed a 8-K: earnings results")
-        self.assertEqual(earn["id"], "sec:0000320193-26-000018")
-        self.assertIn("000032019326000018", earn["link"])
-        # 16:30:28 New York time is 20:30:28 UTC
-        self.assertEqual(earn["time"].isoformat(), "2026-07-30T20:30:28+00:00")
-        self.assertEqual(items[0]["title"], "Apple Inc. filed a 8-K/A: director or officer change")
+    def test_nse_announcements(self):
+        items = news.parse_announcements(raw("announcements-RELIANCE.json"), "RELIANCE")
+        self.assertEqual(len(items), 5)
+        upd = items[0]
+        self.assertEqual(upd["title"], "Reliance Industries told NSE: Updates")
+        self.assertEqual(upd["id"], "nse:106866520")
+        self.assertEqual(upd["kind"], "filing")
+        self.assertTrue(upd["link"].startswith("https://nsearchives.nseindia.in/"))
+        # 18:35:25 India time is 13:05:25 UTC
+        self.assertEqual(upd["time"].isoformat(), "2026-11-19T13:05:25+00:00")
+        self.assertFalse(upd["important"])
+        by = {i["form"]: i for i in items}
+        self.assertTrue(by["Outcome of Board Meeting"]["important"])
+        self.assertTrue(by["Credit Rating"]["important"])
+        self.assertFalse(by["Investor Presentation"]["important"])
+        # NSE's {"data": [...]} wrapper and a refusal page
+        wrapped = json.dumps({"data": json.loads(raw("announcements-RELIANCE.json"))[:1]})
+        self.assertEqual(len(news.parse_announcements(wrapped.encode(), "RELIANCE")), 1)
+        with self.assertRaises(news.NewsError):
+            news.parse_announcements(b"<html>Access Denied</html>", "RELIANCE")
 
     def test_times(self):
-        self.assertEqual(news.parse_time("Tue, 13 Oct 2026 20:02:03 +0000").hour, 20)
-        self.assertEqual(news.parse_time("2026-09-01T16:30:35-04:00").hour, 20)
+        self.assertEqual(news.parse_time("Mon, 30 Nov 2026 01:00:00 GMT").hour, 1)
+        self.assertEqual(news.parse_time("2026-09-01T16:30:35+05:30").hour, 11)
         self.assertIsNone(news.parse_time("soon"))
+        self.assertEqual(news.ist_text_to_utc("19-Nov-2026 18:35:25").hour, 13)
+        self.assertIsNone(news.ist_text_to_utc("yesterday"))
 
-    def test_yahoo_symbols(self):
-        self.assertEqual(news.yahoo_symbol("BRK.B"), "BRK-B")
+    def test_symbols(self):
+        self.assertEqual(news.yahoo_symbol("M&M"), "M%26M.NS")
+        self.assertEqual(news.yahoo_symbol("bajaj-auto"), "BAJAJ-AUTO.NS")
+        self.assertEqual(news.nse_symbol("reliance.ns"), "RELIANCE")
+        self.assertEqual(news.nse_symbol("M%26M.NS"), "M&M")
+
+    def test_query_uses_the_company_name(self):
+        q = news.news_query("RELIANCE", "Reliance Industries Limited", hours=48)
+        self.assertEqual(q, "%22Reliance+Industries%22+when%3A2d")
+        self.assertEqual(news.news_query("RELIANCE", None, hours=6), "%22RELIANCE%22+NSE+when%3A1d")
 
 
 class Tagging(unittest.TestCase):
     def test_touches_and_tags(self):
-        items = news.parse_rss(raw("yahoo-KO.xml"), "KO")
-        watch = {"KO": "Coca-Cola", "CVX": "Chevron", "AAPL": "Apple"}
-        news.tag(items, watch)
-        by = {i["title"][:20]: i for i in items}
-        chevron = by["Coca-Cola or Chevron"]
-        self.assertEqual(chevron["touches"], ["CVX", "KO"])
-        self.assertIn("capital", chevron["tags"])  # dividend
-        self.assertEqual(by["Is Coca-Cola (KO) St"]["touches"], ["KO"])
+        items = news.parse_rss(raw("google-TCS.xml"), "TCS")
+        news.tag(items, dict(NAMES, INFY="Infosys Limited"))
+        by = {i["title"][:12]: i for i in items}
+        self.assertEqual(by["Sensex, Nift"]["touches"], ["RELIANCE", "TCS"])
+        self.assertIn("macro", by["Sensex, Nift"]["tags"])
+        self.assertIn("capital", by["TCS announce"]["tags"])  # buyback
+        self.assertIn("analyst", by["Brokerage up"]["tags"])
+        self.assertEqual(by["Brokerage up"]["touches"], ["TCS"])
 
-    def test_earnings_filings_are_tagged(self):
-        items = news.tag(news.parse_sec_atom(raw("sec-8-K-0000021344.xml"), "KO"), {"KO": None})
-        self.assertEqual(items[0]["tags"][0], "earnings")
-        self.assertFalse(items[1]["important"])  # 8.01 other events
+    def test_a_pledge_of_money_is_not_a_share_pledge(self):
+        items = news.tag(news.parse_rss(raw("google-RELIANCE.xml"), "RELIANCE"), {"RELIANCE": None})
+        self.assertNotIn("risk", items[0]["tags"])
+        one = [{"id": "x", "source": "s", "kind": "headline", "ticker": "ABC",
+                "title": "ABC promoters' shares pledged rise to 40%", "summary": "", "link": "",
+                "time": None}]
+        self.assertIn("risk", news.tag(one, {"ABC": None})[0]["tags"])
+
+    def test_results_filings_are_tagged_earnings(self):
+        items = news.tag(news.parse_announcements(raw("announcements-RELIANCE.json"), "RELIANCE"),
+                         {"RELIANCE": None})
+        obm = [i for i in items if i["form"] == "Outcome of Board Meeting"][0]
+        self.assertEqual(obm["tags"][0], "earnings")
+
+    def test_symbol_in_capitals_only(self):
+        pats = news.mention_patterns({"TCS": None, "M&M": None})
+        self.assertTrue(pats["TCS"].search("TCS wins a deal"))
+        self.assertFalse(pats["TCS"].search("tcs wins a deal"))
+        self.assertTrue(pats["M&M"].search("NSE: M&M"))
 
     def test_dedupe_merges_the_same_story(self):
-        a = news.parse_rss(raw("yahoo-AAPL.xml"), "AAPL")
-        b = news.parse_rss(raw("yahoo-AAPL.xml"), "GOOGL")
-        items = news.dedupe(news.tag(a + b, {"AAPL": None, "GOOGL": None}))
-        self.assertEqual(len(items), 6)
-        self.assertEqual(items[0]["touches"], ["AAPL", "GOOGL"])
+        a = news.parse_rss(raw("google-TCS.xml"), "TCS")
+        b = news.parse_rss(raw("google-TCS.xml"), "RELIANCE")
+        items = news.dedupe(news.tag(a + b, NAMES))
+        self.assertEqual(len(items), 3)
+        self.assertEqual(items[0]["touches"], ["RELIANCE", "TCS"])
+        self.assertEqual(items[1]["touches"], ["RELIANCE", "TCS"])
 
 
 class Check(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.state = os.path.join(self.tmp.name, "state", "news.json")
-        self.base = ["--offline", DIR, "--state", self.state, "--now", NOW,
-                     "--portfolio", os.path.join(self.tmp.name, "none.json"),
-                     "--watchlist", os.path.join(self.tmp.name, "none.json"),
-                     "--plan", os.path.join(self.tmp.name, "none.json")]
+        uni = os.path.join(self.tmp.name, "universe.txt")
+        with open(uni, "w") as fh:
+            fh.write("".join("%s|%s\n" % kv for kv in sorted(NAMES.items())))
+        none = os.path.join(self.tmp.name, "none.json")
+        self.base = ["--offline", DIR, "--state", self.state, "--now", NOW, "--universe", uni,
+                     "--portfolio", none, "--watchlist", none, "--plan", none]
 
     def tearDown(self):
         self.tmp.cleanup()
 
     def test_new_items_once_newest_first(self):
-        code, out, err = run(["--tickers", "AAPL", "KO", "--hours", "24", "--json"] + self.base)
+        code, out, err = run(["--tickers", "RELIANCE", "TCS", "--hours", "48", "--json"] + self.base)
         self.assertEqual(code, 0, err)
         data = json.loads(out)
         times = [i["time"] for i in data["items"]]
         self.assertEqual(times, sorted(times, reverse=True))
-        self.assertEqual(len(data["items"]), 10)  # 6 Apple + 4 Coca-Cola headlines, filings are older
-        code, out, _ = run(["--tickers", "AAPL", "KO", "--hours", "24"] + self.base)
+        self.assertEqual(len(data["items"]), 5)  # 2 Reliance + 3 TCS headlines; the rest is older
+        self.assertEqual(data["notes"], [])
+        code, out, _ = run(["--tickers", "RELIANCE", "TCS", "--hours", "48"] + self.base)
         self.assertEqual(code, 1)
         self.assertIn("Nothing new.", out)
 
     def test_filings_show_in_a_wider_window(self):
-        code, out, err = run(["--tickers", "AAPL", "--hours", "2400"] + self.base)
+        code, out, err = run(["--tickers", "RELIANCE", "--hours", "1000", "--no-moves"] + self.base)
         self.assertEqual(code, 0, err)
-        self.assertIn("! 2026-07-30 16:30 ET  AAPL", out)  # 20:30 UTC, New York time
-        self.assertIn("earnings results", out)
+        self.assertIn("! 2026-10-30 19:40 IST  RELIANCE    NSE filing", out)
+        self.assertIn("told NSE: Outcome of Board Meeting", out)
         self.assertIn("Not financial advice", out)
+        self.assertIn("Checked 2026-11-30 10:30 IST", out)
         self.assertNotIn(chr(0x2014), out)
+
+    def test_headlines_only(self):
+        code, out, err = run(["--tickers", "RELIANCE", "--hours", "1000", "--no-nse", "--dry-run"]
+                             + self.base)
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("NSE filing", out)
+        self.assertIn("Reliance Industries old story", out)
 
     def test_tickers_from_watchlist_and_plan(self):
         wl = os.path.join(self.tmp.name, "watchlist.json")
         with open(wl, "w") as fh:
-            json.dump({"created_by": "trader-scanner", "hits": [{"symbol": "KO", "setups": ["orb"]}]}, fh)
+            json.dump({"created_by": "trader-scanner", "hits": [{"symbol": "TCS", "setups": ["orb"]}]}, fh)
         plan = os.path.join(self.tmp.name, "plan.json")
         with open(plan, "w") as fh:
-            json.dump({"created_by": "trader-exit", "symbol": "AAPL"}, fh)
-        self.assertEqual(sorted(news.watch_from_files("/nonexistent.json", wl, plan)), ["AAPL", "KO"])
+            json.dump({"created_by": "trader-exit", "symbol": "RELIANCE.NS"}, fh)
+        self.assertEqual(sorted(news.watch_from_files("/nonexistent.json", wl, plan)), ["RELIANCE", "TCS"])
         args = list(self.base)
         args[args.index("--watchlist") + 1] = wl
-        code, out, err = run(["--json", "--dry-run", "--hours", "24"] + args)
+        code, out, err = run(["--json", "--dry-run", "--hours", "48", "--no-moves"] + args)
         self.assertEqual(code, 0, err)
-        tickers = {t for i in json.loads(out)["items"] for t in i["touches"]}
-        self.assertEqual(tickers, {"KO"})
+        items = json.loads(out)["items"]
+        self.assertEqual({t for i in items for t in i["touches"]}, {"TCS"})  # the plan file was not passed
+        args[args.index("--plan") + 1] = plan
+        code, out, err = run(["--json", "--dry-run", "--hours", "48", "--no-moves"] + args)
+        items = json.loads(out)["items"]
+        self.assertEqual({t for i in items for t in i["touches"]}, {"RELIANCE", "TCS"})
         self.assertFalse(os.path.exists(self.state))
 
     def test_no_tickers_is_an_error(self):
         code, _, err = run(self.base)
         self.assertEqual(code, 2)
-        self.assertIn("no tickers", err)
+        self.assertIn("no symbols", err)
 
-    def test_sec_needs_a_user_agent(self):
-        old = os.environ.pop("SEC_USER_AGENT", None)
-        try:
-            self.assertIsNone(news.sec_user_agent(None, "/nonexistent.json"))
-            self.assertIsNone(news.sec_user_agent("Your Name you@example.com"))
-            self.assertEqual(news.sec_user_agent("Ada ada@example.org"), "Ada ada@example.org")
-            with self.assertRaises(news.NewsError):
-                news.Fetcher(None).get("https://www.sec.gov/x", "x", sec=True)
-        finally:
-            if old is not None:
-                os.environ["SEC_USER_AGENT"] = old
-
-    def test_the_reel_tsla_morning(self):
-        # The reel's real feed: Yahoo Finance headlines for TSLA, Monday Oct 19 2026, checked at 10:15 AM ET
-        code, out, err = run(["--tickers", "TSLA", "--hours", "6", "--no-sec", "--no-moves",
-                              "--now", "2026-10-19T10:15:00-04:00"] + self.base[:4])
+    def test_window_respects_a_pinned_clock(self):
+        # at 05:00 IST on 30 Nov, the 06:30 IST TradingView story has not happened yet
+        code, out, err = run(["--tickers", "RELIANCE", "--hours", "12", "--no-nse", "--no-moves",
+                              "--now", "2026-11-30T05:00:00+05:30"] + self.base[:4])
         self.assertEqual(code, 0, err)
-        self.assertIn("2026-10-19 08:04 ET  TSLA", out)
-        self.assertNotIn("10:32 ET", out)  # published after the pinned 10:15 clock
-        self.assertIn("Tesla-SpaceX Merger Mania Strikes Wall Street Ahead of Earnings", out)
-        merger = [l for l in out.splitlines() if "Merger Mania" in l]
-        tags = out.splitlines()[out.splitlines().index(merger[0]) + 1]
-        self.assertIn("earnings", tags)
-        self.assertIn("deal", tags)
-        self.assertIn("Checked 2026-10-19 10:15 ET", out)
-        self.assertEqual(len([l for l in out.splitlines() if l.startswith("  2026-10-19")]), 16)  # 18 in the feed, 2 after 10:15
-        # the price line, from the chart fetched at 10:52
-        code, out, err = run(["--tickers", "TSLA", "--hours", "6", "--no-sec", "--dry-run",
-                              "--now", "2026-10-19T10:52:00-04:00"] + self.base[:4])
-        self.assertRegex(out, r"TSLA\s+366\.4[78] \+3\.31% vs yesterday's close 354\.72 at 10:52 ET  MOVING")
+        self.assertIn("2026-11-30 04:00 IST  RELIANCE", out)
+        self.assertNotIn("06:30 IST", out)
+        self.assertNotIn("old story", out)
 
     def test_moves(self):
-        m = news.parse_chart(raw("chart-TSLA.json"), "TSLA")
-        self.assertEqual(m["prev_close"], 354.72)
-        self.assertEqual(m["pct"], 3.31)
-        self.assertEqual(news.to_eastern(m["time"]).strftime("%H:%M"), "10:52")
-        quiet = dict(m, pct=1.2)
-        self.assertNotIn("MOVING", news.render_moves([quiet])[0])
-        self.assertIn("MOVING", news.render_moves([quiet], move_pct=1.0)[0])
+        m = news.parse_chart(raw("chart-RELIANCE.json"), "RELIANCE")
+        self.assertEqual(m["prev_close"], 1396.2)
+        self.assertEqual(m["price"], 1382.6)
+        self.assertEqual(m["pct"], -0.97)
+        self.assertEqual(news.to_ist(m["time"]).strftime("%H:%M"), "15:30")
+        line = news.render_moves([m])[0]
+        self.assertIn("Rs 1,382.60 -0.97% vs yesterday's close Rs 1,396.20 at 15:30 IST", line)
+        self.assertNotIn("MOVING", line)
+        self.assertIn("MOVING", news.render_moves([m], move_pct=0.5)[0])
         with self.assertRaises(news.NewsError):
             news.parse_chart(b'{"chart": {"result": null}}', "ZZZZ")
         # no chart file offline: no move line, no error note
-        code, out, _ = run(["--tickers", "KO", "--hours", "24", "--dry-run"] + self.base)
+        code, out, _ = run(["--tickers", "TCS", "--hours", "48", "--dry-run"] + self.base)
         self.assertNotIn("vs yesterday's close", out)
         self.assertNotIn("note:", out)
 
-    def test_new_york_time_follows_daylight_saving(self):
-        utc = datetime.datetime(2026, 1, 15, 15, 0, tzinfo=datetime.timezone.utc)
-        self.assertEqual(news.to_eastern(utc).hour, 10)  # EST, UTC-5
-        utc = datetime.datetime(2026, 10, 19, 14, 15, tzinfo=datetime.timezone.utc)
-        self.assertEqual(news.to_eastern(utc).hour, 10)  # EDT, UTC-4
-        utc = datetime.datetime(2026, 11, 1, 6, 30)       # 1:30 EST, just after the switch back
-        self.assertEqual(news.to_eastern(utc).hour, 1)
+    def test_india_time_has_no_daylight_saving(self):
+        for month in (1, 7, 11):
+            utc = datetime.datetime(2026, month, 15, 3, 45, tzinfo=datetime.timezone.utc)
+            self.assertEqual(news.to_ist(utc).strftime("%H:%M"), "09:15")
 
     def test_day_trading_tags(self):
-        items = [{"id": "x", "source": "Yahoo Finance", "kind": "headline", "ticker": "TSLA",
-                  "title": "Trading halted in XYZ after FDA approval; futures rise before CPI",
+        items = [{"id": "x", "source": "s", "kind": "headline", "ticker": "ABC",
+                  "title": "ABC hits upper circuit after SEBI nod; Nifty futures rise before RBI policy",
                   "summary": "", "link": "", "time": None}]
-        tags = news.tag(items, {"TSLA": None})[0]["tags"]
+        tags = news.tag(items, {"ABC": None})[0]["tags"]
         for t in ("halt", "regulatory", "macro"):
             self.assertIn(t, tags)
 
     def test_state_forgets_after_30_days(self):
-        state = {"seen": {"old": "2026-08-01T00:00:00+00:00"}}
+        state = {"seen": {"old": "2026-10-01T00:00:00+00:00"}}
         now = news.parse_time(NOW)
         news.remember([], state, now)
         self.assertNotIn("old", state["seen"])

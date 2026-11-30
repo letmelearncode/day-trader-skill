@@ -1,5 +1,6 @@
 """trader-exit tests. Bars for the ATR stop reuse tests/fixtures/trader-entry/
-(TSLA's real Oct 19 2026 five-minute bars, see test_entry.py)."""
+(TSLA's Oct 19 2026 five-minute bars on the NSE clock, see test_entry.py). TSLA's
+prices sit in NSE's Rs 250-1,000 band, so stops and targets land on the Rs 0.05 tick."""
 
 import io
 import json
@@ -19,15 +20,15 @@ TSLA = os.path.join(FIX, "trader-entry", "TSLA-2026-10-19-5m.json")
 
 # trader/plan.json for the reel, exactly as the contract writes it
 REEL_PLAN = {"created_by": "trader-exit", "symbol": "TSLA", "side": "buy", "date": "2026-10-19", "setup": "orb",
-             "entry": 364.18, "entry_time": "10:15 AM", "entry_bar": 8, "interval": "5m",
+             "entry": 364.18, "entry_time": "10:00 AM", "entry_bar": 8, "interval": "5m",
              "opening_range": {"high": 362.18, "low": 354.47, "minutes": 15},
-             "stop": 358.32, "stop_rule": "or_mid", "stop_label": "opening-range midpoint",
-             "target": 370.04, "target_r": 1.0, "target_label": "1R (one times the risk)",
-             "risk_per_share": 5.86, "reward_risk": 1.0, "flat_by": "15:55"}
+             "stop": 358.3, "stop_rule": "or_mid", "stop_label": "opening-range midpoint",
+             "target": 370.1, "target_r": 1.0, "target_label": "1R (one times the risk)",
+             "risk_per_share": 5.88, "reward_risk": 1.01, "flat_by": "15:10"}
 REEL_ENTRY = {"created_by": "trader-entry", "symbol": "TSLA", "setup": "orb", "side": "buy", "date": "2026-10-19",
-              "status": "triggered", "time": "10:15 AM", "bar_start": "10:10", "bar_index": 8, "price": 364.18,
+              "status": "triggered", "time": "10:00 AM", "bar_start": "09:55", "bar_index": 8, "price": 364.18,
               "level": 362.18, "interval": "5m", "opening_range": {"high": 362.18, "low": 354.47, "minutes": 15},
-              "source": "yahoo", "checked_at": "2026-10-19T14:15:00Z"}
+              "source": "yahoo", "checked_at": "2026-10-19T04:30:00Z"}
 
 
 def run(mod, argv):
@@ -46,34 +47,48 @@ def c(entry_px, stop, target="2R", oh=362.18, ol=354.47, atr=None, n=None):
 class Math(unittest.TestCase):
     def test_the_reel_or_mid_1r(self):
         p = c(364.18, "or-mid", "1R")
-        self.assertEqual(p["stop"], Decimal("358.32"))           # floor(358.325)
-        self.assertEqual(p["risk"], Decimal("5.86"))
-        self.assertEqual(p["target"], Decimal("370.04"))
-        self.assertEqual(p["reward_risk"], Decimal("1.00"))
+        self.assertEqual(p["tick"], Decimal("0.05"))
+        self.assertEqual(p["stop"], Decimal("358.30"))           # 358.325 down to the 0.05 tick
+        self.assertEqual(p["risk"], Decimal("5.88"))
+        self.assertEqual(p["target"], Decimal("370.10"))         # 370.06 up onto the tick: never under 1R
+        self.assertEqual(p["reward_risk"], Decimal("1.01"))
         self.assertEqual(p["target_label"], "1R (one times the risk)")
-        self.assertIn("rounded down", p["stop_detail"])
+        self.assertIn("rounded down to the Rs 0.05 tick", p["stop_detail"])
 
     def test_the_default_2r(self):
         p = c(364.18, "or-mid")
-        self.assertEqual(p["target"], Decimal("375.90"))
+        self.assertEqual(p["target"], Decimal("375.95"))         # 375.94 onto the tick
         self.assertEqual(p["target_label"], "2R (two times the risk)")
 
     def test_raw_yahoo_floats_give_the_same_cents(self):
         p = c(364.1759948730469, "or-mid", "1R", 362.17999267578125, 354.4700012207031)
-        self.assertEqual((p["entry"], p["stop"], p["target"]), (Decimal("364.18"), Decimal("358.32"), Decimal("370.04")))
+        self.assertEqual((p["entry"], p["stop"], p["target"]), (Decimal("364.18"), Decimal("358.30"), Decimal("370.10")))
 
     def test_other_stops(self):
         p = c(364.18, "or-low")
-        self.assertEqual((p["stop"], p["risk"], p["target"]), (Decimal("354.47"), Decimal("9.71"), Decimal("383.60")))
-        p = c(364.18, "price:358.329")
-        self.assertEqual(p["stop"], Decimal("358.32"))              # rounds away from the entry
+        self.assertEqual((p["stop"], p["risk"], p["target"]), (Decimal("354.45"), Decimal("9.73"), Decimal("383.65")))
+        p = c(364.18, "price:358.349")
+        self.assertEqual(p["stop"], Decimal("358.30"))              # rounds away from the entry, onto the tick
         p = c(364.18, "pct:1")
-        self.assertEqual((p["stop"], p["risk"], p["target"]), (Decimal("360.53"), Decimal("3.65"), Decimal("371.48")))
+        self.assertEqual((p["stop"], p["risk"], p["target"]), (Decimal("360.50"), Decimal("3.68"), Decimal("371.55")))
         p = c(364.18, "atr:1.5", atr=3.2181, n=9)
-        self.assertEqual(p["stop"], Decimal("359.35"))              # 364.18 - 4.82715 = 359.35285
+        self.assertEqual(p["stop"], Decimal("359.35"))              # 364.18 - 4.82715 = 359.35285, on the tick
         self.assertEqual(p["stop_label"], "1.5 x ATR(9) under the entry")
 
-    def test_target_rounds_half_up_and_price_targets(self):
+    def test_nse_tick_bands(self):
+        for price, tick in (("249.99", "0.01"), ("250", "0.05"), ("1000", "0.05"), ("1000.10", "0.10"),
+                            ("5000", "0.10"), ("5000.50", "0.50"), ("10001", "1.00"), ("20001", "5.00")):
+            self.assertEqual(exitp.tick_size(price), Decimal(tick), price)
+        p = c(1382.6, "pct:0.5", "2R", None, None)                 # RELIANCE: the Rs 0.10 band
+        self.assertEqual((p["stop"], p["target"]), (Decimal("1375.60"), Decimal("1396.60")))
+        p = c(190.25, "pct:1", "2R", None, None)                   # under Rs 250: the paisa
+        self.assertEqual((p["stop"], p["target"]), (Decimal("188.34"), Decimal("194.07")))
+        self.assertEqual(exitp.D("Rs 1,382.60"), Decimal("1382.60"))
+        self.assertEqual(exitp.D("\u20b91382.6"), Decimal("1382.6"))
+        self.assertEqual(exitp.parse_stop("price:Rs 1,375.60"), ("price", Decimal("1375.60")))
+        self.assertEqual(exitp.money(1234567.5), "Rs 12,34,567.50")
+
+    def test_targets_round_up_onto_the_tick_and_price_targets(self):
         p = c(100, "price:99.01", "1.5R", None, None)
         self.assertEqual(p["target"], Decimal("101.49"))            # 100 + 1.485
         self.assertEqual(p["target_label"], "1.5R (1.5 times the risk)")
@@ -92,8 +107,8 @@ class Math(unittest.TestCase):
             with self.assertRaises(exitp.PlanError) as cm:
                 c(364.18, stop, target)
             self.assertIn(why, str(cm.exception), stop)
-        # 0.05% of 364.18 is 0.182: a $0.19 risk is allowed, $0.18 is not
-        self.assertEqual(c(364.18, "price:363.99")["risk"], Decimal("0.19"))
+        # 0.05% of 364.18 is 0.182: a Rs 0.23 risk is allowed, Rs 0.18 is not
+        self.assertEqual(c(364.18, "price:363.99")["risk"], Decimal("0.23"))   # 363.99 down to 363.95
         with self.assertRaises(exitp.PlanError):
             c(364.18, "price:364.00")
         with self.assertRaises(exitp.PlanError):
@@ -149,41 +164,41 @@ class Cli(unittest.TestCase):
             json.dump(doc, fh)
 
     def plan(self, *args):
-        return run(exitp, ["plan", "--now", "2026-10-19 10:16"] + list(args))
+        return run(exitp, ["plan", "--now", "2026-10-19 10:01"] + list(args))
 
     def read_plan(self):
         with open(os.path.join("trader", "plan.json")) as fh:
             return json.load(fh)
 
     def test_entry_to_plan_end_to_end(self):
-        code, _, _ = run(entry, ["check", "TSLA", "--offline", TSLA, "--now", "2026-10-19 10:15", "--write"])
+        code, _, _ = run(entry, ["check", "TSLA", "--offline", TSLA, "--now", "2026-10-19 10:00", "--write"])
         self.assertEqual(code, 0)
         code, text, err = self.plan("--stop", "or-mid", "--target", "1R", "--write")
         self.assertEqual(code, 0, err)
         p = self.read_plan()
         for k, v in REEL_PLAN.items():
             self.assertEqual(p[k], v, k)
-        self.assertIn("Stop          $358.32  opening-range midpoint", text)
-        self.assertIn("Target        $370.04  1R (one times the risk)", text)
-        self.assertIn("Risk a share  $5.86 (1.61% of the entry)", text)
-        self.assertIn("Reward:risk   1.0", text)
-        self.assertIn("Flat by       15:55", text)
+        self.assertIn("Stop          Rs 358.30  opening-range midpoint", text)
+        self.assertIn("Target        Rs 370.10  1R (one times the risk)", text)
+        self.assertIn("Risk a share  Rs 5.88 (1.61% of the entry)", text)
+        self.assertIn("Reward:risk   1.01", text)
+        self.assertIn("Flat by       15:10", text)
         self.assertIn("not a guarantee", text)
         self.assertIn("/trader-timemachine", text)
         self.assertNotIn("pro" + "fit", text.lower())   # never on screen
         code, text, _ = self.plan("--write")                       # the defaults: or-mid, 2R
-        self.assertEqual(self.read_plan()["target"], 375.90)
+        self.assertEqual(self.read_plan()["target"], 375.95)
         self.assertEqual(self.read_plan()["target_r"], 2.0)
-        code, text, _ = run(exitp, ["show", "--now", "2026-10-19 10:20"])
+        code, text, _ = run(exitp, ["show", "--now", "2026-10-19 10:05"])
         self.assertEqual(code, 0)
-        self.assertIn("$375.90", text)
+        self.assertIn("Rs 375.95", text)
         self.assertNotIn("not today", text)
-        code, text, _ = run(exitp, ["show", "--now", "2026-10-20 10:20"])
+        code, text, _ = run(exitp, ["show", "--now", "2026-10-21 10:05"])
         self.assertIn("not today", text)
 
     def test_manual_flags_and_json(self):
         code, text, _ = self.plan("--symbol", "tsla", "--entry", "364.18", "--or-high", "362.18", "--or-low", "354.47",
-                                  "--time", "10:15", "--entry-bar", "8", "--date", "2026-10-19", "--target", "1R",
+                                  "--time", "10:00", "--entry-bar", "8", "--date", "2026-10-19", "--target", "1R",
                                   "--json")
         self.assertEqual(code, 0)
         p = json.loads(text)
@@ -196,7 +211,7 @@ class Cli(unittest.TestCase):
         code, text, err = self.plan("--stop", "atr:1.5", "--offline", TSLA, "--json")
         self.assertEqual(code, 0, err)
         p = json.loads(text)
-        self.assertEqual((p["stop"], p["risk_per_share"], p["target"]), (359.35, 4.83, 373.84))
+        self.assertEqual((p["stop"], p["risk_per_share"], p["target"]), (359.35, 4.83, 373.85))
         self.assertEqual((p["stop_rule"], p["atr_bars"]), ("atr", 9))
         self.assertAlmostEqual(p["atr"], 3.2182, places=4)
         code, _, err = self.plan("--stop", "atr:1.5", "--offline", TSLA, "--entry-bar", "1")
@@ -212,7 +227,7 @@ class Cli(unittest.TestCase):
         code, text, _ = self.plan("--entry", "362.19", "--json")    # plan ahead at the level
         self.assertEqual(code, 0)
         p = json.loads(text)
-        self.assertEqual((p["entry"], p["stop"], p["entry_time"]), (362.19, 358.32, None))
+        self.assertEqual((p["entry"], p["stop"], p["entry_time"]), (362.19, 358.3, None))
 
         self.write(os.path.join("trader", "entry.json"), dict(REEL_ENTRY, setup="level", level=362.0))
         code, _, err = self.plan()
@@ -237,29 +252,26 @@ class Cli(unittest.TestCase):
         self.assertIn("both --or-high and --or-low", err)
         self.assertNotIn("Traceback", err)
 
-    def test_flat_by_config_half_day_and_late_entries(self):
+    def test_flat_by_config_and_late_entries(self):
         self.write(os.path.join("trader", "entry.json"), REEL_ENTRY)
-        self.write(os.path.join("trader", "config.json"), {"flat_by": "15:45", "min_reward_risk": 1.5})
+        self.write(os.path.join("trader", "config.json"), {"flat_by": "15:00", "min_reward_risk": 1.5})
         code, text, _ = self.plan("--target", "1R", "--json")
         p = json.loads(text)
-        self.assertEqual(p["flat_by"], "15:45")
+        self.assertEqual(p["flat_by"], "15:00")
         self.assertIn("under your min_reward_risk 1.5", p["warnings"][0])
         os.remove(os.path.join("trader", "config.json"))
 
-        half = dict(REEL_ENTRY, date="2026-11-27")
-        self.write(os.path.join("trader", "entry.json"), half)
-        code, text, _ = run(exitp, ["plan", "--now", "2026-11-27 10:16"])
+        # NSE has no early closes: Fri Nov 27 keeps the 15:10 flat-by
+        self.write(os.path.join("trader", "entry.json"), dict(REEL_ENTRY, date="2026-11-27"))
+        code, text, _ = run(exitp, ["plan", "--now", "2026-11-27 10:01"])
         self.assertEqual(code, 0)
-        self.assertIn("Flat by       12:55 ET", text)
-        self.assertIn("early close", text)
-        code, _, err = run(exitp, ["plan", "--now", "2026-11-27 10:16", "--flat-by", "14:00"])
-        self.assertEqual(code, 1)
-        self.assertIn("after the 1:00 PM close", err)
+        self.assertIn("Flat by       15:10 IST", text)
+        self.assertNotIn("early close", text)
 
         self.write(os.path.join("trader", "entry.json"), REEL_ENTRY)
-        code, _, err = self.plan("--flat-by", "16:30")
-        self.assertIn("after the 4:00 PM close", err)
-        self.write(os.path.join("trader", "entry.json"), dict(REEL_ENTRY, time="3:58 PM"))
+        code, _, err = self.plan("--flat-by", "15:20")
+        self.assertIn("after the 3:15 PM close", err)
+        self.write(os.path.join("trader", "entry.json"), dict(REEL_ENTRY, time="3:12 PM"))
         code, _, err = self.plan()
         self.assertEqual(code, 1)
         self.assertIn("no time left to hold it", err)
@@ -280,7 +292,7 @@ class SkillDoc(unittest.TestCase):
         self.assertGreater(len(text.splitlines()), 60)
         self.assertEqual(text[text.index("## Safety"):], risk[risk.index("## Safety"):])
         low = " ".join(text.lower().split())
-        for must in ("before the entry", "a stop is a plan, not a guarantee", "day trading loses most people money", "/trader-timemachine", "/trader-budget", "longs only", "$358.32", "$370.04", "$5.86", "375.90", "too tight to survive the spread"):
+        for must in ("before the entry", "a stop is a plan, not a guarantee", "day trading loses most people money", "/trader-timemachine", "/trader-budget", "longs only", "rs 358.30", "rs 370.10", "rs 5.88", "375.95", "too tight to survive the spread", "tick"):
             self.assertIn(must, low)
         for never in ("\u2014", "tick " + "by tick", "real " + "time", "pro" + "fit"):
             self.assertNotIn(never, low)

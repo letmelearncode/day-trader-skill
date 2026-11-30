@@ -1,19 +1,21 @@
 ---
 name: trader-broker
 description: >-
-  Order Executor. Sends approved orders to your broker, paper trading by
-  default, never without your yes. Shows each order as a plain ticket (a
-  bracket shows its stop-loss, take-profit and the max loss at the stop)
-  plus the exact JSON for Alpaca's place_stock_order, records your yes word
-  for word, then Claude's own Allow once / Deny card asks again. Builds the
-  sell ticket that closes a day trade by your flat-by time, records fills,
-  and logs each trade's max loss so trader-risk can hold the daily limit.
-  Covers setting up Alpaca's official MCP server in Claude Desktop (paper by
-  default, keys in env vars, never in chat), the Interactive Brokers
-  connector, and setting order tools to "Needs approval". Use when the user
-  says "place the order", "buy it", "execute", "send it to my broker",
-  "close my position", "flatten", "get me out", "connect Alpaca", "set up
-  paper trading", or after /trader-risk passes.
+  Order Executor for Zerodha Kite. Sends approved orders to your broker,
+  paper trading by default, never without your yes. Shows each order as a
+  plain ticket (an intraday entry on NSE, its SL-M stop-loss, the target as
+  an alert, and the max loss at the stop with charges) plus the exact
+  arguments for the Kite MCP server's place_order, records your yes word for
+  word, then Claude's own Allow once / Deny card asks again. In paper mode
+  (Zerodha has no paper account) nothing is sent: it records a paper fill.
+  Builds the sell ticket that closes a day trade by your flat-by time,
+  before Zerodha's auto square-off, records fills, and logs each trade's max
+  loss so trader-risk can hold the daily limit. Covers connecting Kite's MCP
+  server in Claude Desktop (keys in the config file, never in chat) and
+  setting order tools to "Needs approval". Use when the user says "place the
+  order", "buy it", "execute", "send it to Zerodha", "send it to Kite",
+  "close my position", "flatten", "get me out", "connect Zerodha", "connect
+  Kite", "set up paper trading", or after /trader-risk passes.
 argument-hint: "[order number]"
 ---
 
@@ -26,24 +28,27 @@ separate gates, every time, for every order:
 1. **trader-risk passed this exact order today** (matched by fingerprint).
 2. **The user typed an explicit yes for this one order** in the chat.
 3. **The user clicked Allow once** on Claude's own permission card, which
-   appears because the order tool is set to "Needs approval".
+   appears because the Kite order tool is set to "Needs approval".
 
-Two yeses from the user, one PASS from the rules. No yes, no order.
+Two yeses from the user, one PASS from the rules. No yes, no order. In paper
+mode the third gate never comes up: nothing is sent.
 
 `${CLAUDE_SKILL_DIR}` below is this skill's folder (where this SKILL.md lives).
 
 ```bash
 python3 "${CLAUDE_SKILL_DIR}/ticket.py" show                     # every ticket, READY or not
 python3 "${CLAUDE_SKILL_DIR}/ticket.py" approve --index 1 --reply "yes"
-python3 "${CLAUDE_SKILL_DIR}/ticket.py" result --index 1 --status placed --broker-id ID --filled-qty 8 --filled-price 364.20
-python3 "${CLAUDE_SKILL_DIR}/ticket.py" fill --symbol TSLA --side sell --qty 8 --price 370.04
-python3 "${CLAUDE_SKILL_DIR}/ticket.py" flatten --symbol TSLA --qty 8
+python3 "${CLAUDE_SKILL_DIR}/ticket.py" result --index 1 --status paper --filled-qty 7 --filled-price 364.20
+python3 "${CLAUDE_SKILL_DIR}/ticket.py" result --index 1 --status placed --broker-id 261019000123456 --filled-qty 7 --filled-price 364.20
+python3 "${CLAUDE_SKILL_DIR}/ticket.py" fill --symbol RELIANCE --side sell --qty 7 --price 1409.20
+python3 "${CLAUDE_SKILL_DIR}/ticket.py" flatten --symbol RELIANCE --qty 7
 python3 "${CLAUDE_SKILL_DIR}/ticket.py" log
 ```
 
 `ticket.py` never talks to a broker. It renders tickets, checks that a reply
 is a real yes for that order, builds the flatten ticket, and keeps the log in
-`trader/state/broker.json`. `--now "2026-10-19 10:15"` pins the clock (New York time).
+`trader/state/broker.json`. `--now "2026-10-19 10:00"` pins the clock (India
+time).
 
 ## What it reads and writes
 
@@ -51,89 +56,87 @@ is a real yes for that order, builds the flatten ticket, and keeps the log in
 | --- | --- |
 | `trader/orders.json` | the proposed orders (trader-budget writes it; `flatten` replaces it) |
 | `trader/state/risk.json` | trader-risk's verdicts; only a PASS from today is READY |
-| `trader/state/broker.json` | every yes, no, placed, failed and filled, with each entry's max loss |
+| `trader/state/broker.json` | every yes, no, paper, placed, failed and filled, with each entry's max loss |
 | `trader/portfolio.json` | cash and shares, updated by `fill` and by `result --filled-qty` |
 | `trader/plan.json` | the flat-by time for `flatten` |
+| `trader/config.json` | `paper` (true by default) and `broker` ("zerodha") |
 
-## Setup A: Alpaca (official MCP server, Claude Desktop)
+## How an NSE day trade maps onto Kite
 
-Alpaca's own server is github.com/alpacahq/alpaca-mcp-server (MIT). It runs on
-the user's computer inside Claude Desktop. It is not in Claude's connector
-directory. It trades on a **paper** account unless told otherwise. Checked
-against its source on 2026-10-20 (version 2.4.0).
+Kite has no bracket order for equity and no OCO (one-cancels-other) for
+intraday, so one ticket becomes:
 
-1. The user makes an Alpaca account and creates **paper trading** API keys in
-   the Alpaca dashboard. Paper keys are separate from live keys.
-2. The user installs `uv` (it provides `uvx`), from docs.astral.sh/uv.
-3. In Claude Desktop: Settings > Developer > Edit Config. That opens
-   `claude_desktop_config.json` (macOS: `~/Library/Application Support/Claude/`,
-   Windows: `%APPDATA%\Claude\`). The user adds this block (also in
-   `claude_desktop_config.example.json` here) and types their own keys into the file:
+1. **The entry**: `place_order` with `product` MIS (intraday), `order_type`
+   MARKET or LIMIT, `validity` DAY.
+2. **The stop-loss**, right after the entry fills: a SELL with `order_type`
+   SL-M and the stop as `trigger_price`, also MIS and DAY. It rests at Zerodha.
+3. **The target** is an alert (trader-alerts), not a resting order. Two
+   resting exits could both fill and leave the user short. When the target
+   rings: cancel the stop-loss (`cancel_order`), then sell with a flatten
+   ticket.
 
-```json
-{
-  "mcpServers": {
-    "alpaca": {
-      "command": "uvx",
-      "args": ["alpaca-mcp-server"],
-      "env": {
-        "ALPACA_API_KEY": "paste your paper key here, in this file only",
-        "ALPACA_SECRET_KEY": "paste your paper secret here, in this file only",
-        "ALPACA_PAPER_TRADE": "true",
-        "ALPACA_TOOLSETS": "account,trading,stock-data"
-      }
-    }
-  }
-}
-```
+Zerodha squares open MIS positions off itself at 3:25 PM (it can change this;
+it was 3:20 until 26 Dec 2025), charges Rs 50 + GST for each order it squares
+off, and takes no new MIS orders after that. The plan's flat-by (3:10 PM)
+gets out first.
 
-   The `env` block hands the keys to the server as environment variables.
-   **Keys never go in the chat.** Never ask for them, never read this file
-   back into the conversation, and if the user pastes a key anyway, tell them
-   to delete that message and make new keys in the Alpaca dashboard.
-   `ALPACA_PAPER_TRADE` is already true by default; writing it makes it
-   visible. `ALPACA_TOOLSETS` is optional and hides the tools they do not need.
-4. Restart Claude Desktop.
-5. **Set the tool permissions.** Customize > Connectors (Settings > Connectors
-   in older versions), open alpaca, and for each tool pick Always allow, Needs
-   approval or Blocked:
-   - `place_stock_order`: **Needs approval**. Never Always allow.
-   - every other tool that places, changes, cancels or closes anything
-     (`cancel_order_by_id`, `replace_order_by_id`, `close_position`,
-     `update_account_config`): Needs approval.
-   - `place_option_order`, `place_crypto_order`, `close_all_positions`,
-     `cancel_all_orders`, `exercise_options_position`,
-     `do_not_exercise_options_position`: **Blocked** unless the user has a
-     reason and says so.
-   - read-only tools (`get_account_info`, `get_all_positions`, `get_open_position`,
-     `get_orders`, `get_clock`, `get_stock_snapshot`, `get_stock_latest_quote`):
-     Always allow is fine.
-6. Check it: ask Claude for the Alpaca account info (read only) and confirm
-   in the Alpaca dashboard that it is the paper account.
+## Paper trading (the default)
 
-In Claude Code instead of Claude Desktop, keep the order tool on ask in
-`.claude/settings.json`: `"permissions": {"ask": ["mcp__alpaca__place_stock_order"]}`,
-and never put an order tool in `allow`.
+Zerodha has no paper or sandbox account. With `"paper": true` Claude never
+calls `place_order`: the ticket shows the exact call it would make, the user
+still says yes, and Claude records a paper fill at the price the user would
+have got (`result --status paper --filled-qty Q --filled-price P`). trader-risk
+counts paper fills like real ones, so the daily limits behave the same.
+trader-alerts rings when the paper stop or target would have filled; record
+those with `ticket.py fill`.
 
-**Bracket orders on Alpaca.** `place_stock_order` takes
-`take_profit_limit_price` and `stop_loss_stop_price` (and an optional
-`stop_loss_limit_price`). When either is there, the server sets
-`order_class` to "bracket" by itself; trader-budget writes it anyway so the
-ticket shows it. A bracket is whole shares only, with `time_in_force` day or
-gtc. After the entry fills, the stop-loss and the take-profit wait at the
-broker as two orders that cancel each other. They are day orders too, so they
-end at the close: one more reason to be flat by then.
+## Setup: Kite MCP in Claude Desktop
 
-## Setup B: Interactive Brokers (connector in Claude's directory)
+Zerodha publishes an MCP server for Kite: github.com/zerodha/kite-mcp-server.
 
-Interactive Brokers publishes a verified connector: claude.ai/directory/interactive-brokers
-(connector URL `https://api.ibkr.com/v1/api/mcp`). Add it from Customize >
-Connectors > Browse connectors and sign in to IBKR there, not in the chat.
-Its listing says Claude can draft trade instructions that are sent to the
-user's IBKR account for their review and approval, and that Claude never
-submits orders directly to the market. So with IBKR the final yes happens in
-IBKR as well. Set `"broker": "ibkr"` in `trader/config.json`. Set its tools
-that draft orders to Needs approval too.
+**Read only, hosted.** The hosted server at `https://mcp.kite.trade/mcp`
+needs no keys. Per its README it "excludes potentially destructive trading
+operations", so it is for holdings, positions, orders and quotes, not for
+placing orders. In Claude Desktop: Settings > Developer > Edit Config opens
+`claude_desktop_config.json`; add the `kite` block from
+`claude_desktop_config.example.json` here (it uses `npx mcp-remote`, so
+Node.js must be installed), restart Claude Desktop, then ask Claude to log in
+to Kite: the `login` tool gives a link the user opens in their own browser.
+Kite sessions end every day, so this repeats each morning.
+
+**Placing orders, self-hosted.** Only for going live. The user creates a Kite
+Connect app at developers.kite.trade (check its current pricing), builds the
+server (`go build -o kite-mcp-server`), and adds the `kite-orders` block:
+`APP_MODE` "stdio", the full path to the binary, and their own
+`KITE_API_KEY` and `KITE_API_SECRET` typed into the config file.
+
+- **Keys never go in the chat.** Never ask for them, never read the config
+  file back into the conversation, and if the user pastes a key anyway, tell
+  them to delete that message and regenerate the secret at
+  developers.kite.trade.
+- **Set the tool permissions.** Customize > Connectors (Settings > Connectors
+  in older versions), open the Kite server, and for each tool pick Always
+  allow, Needs approval or Blocked:
+  - `place_order`: **Needs approval**. Never Always allow.
+  - `modify_order`, `cancel_order`: Needs approval.
+  - `place_gtt_order`, `modify_gtt_order`, `delete_gtt_order`: **Blocked**
+    unless the user has a reason and says so (a GTT lives for a year: not a
+    day-trade tool).
+  - read-only tools (`get_profile`, `get_margins`, `get_holdings`,
+    `get_positions`, `get_orders`, `get_order_history`, `get_trades`,
+    `get_quotes`, `get_ltp`, `get_ohlc`): Always allow is fine.
+  - The server's `EXCLUDED_TOOLS` setting can remove tools entirely.
+- Check it: ask Claude for the Kite profile and margins (read only).
+
+In Claude Code instead of Claude Desktop, keep the order tools on ask in
+`.claude/settings.json`: `"permissions": {"ask": ["mcp__kite-orders__place_order",
+"mcp__kite-orders__cancel_order", "mcp__kite-orders__modify_order"]}`, and never
+put an order tool in `allow`.
+
+Other brokers (Upstox, Angel One, Dhan, Fyers and others) have their own
+APIs. Set `"broker"` in the config and their charges under `"charges"`; the
+tickets still show the order in plain words, and the user places it in their
+broker's app.
 
 ## Steps: the entry
 
@@ -145,68 +148,84 @@ that draft orders to Needs approval too.
    If it prints "Not recorded", the reply was not an explicit yes for this
    order (for example "sure", "yes to all", or a yes that names a different
    stock or amount). Ask again. Never turn a reply into a yes yourself.
-4. Only after "Recorded your yes", call `place_stock_order` with exactly the
-   JSON the ticket printed. Claude's card appears: Allow once or Deny.
+4. Paper: record the paper fill and stop there. Live, only after "Recorded
+   your yes": call `place_order` with exactly the entry the ticket printed.
+   Claude's card appears: Allow once or Deny. When `get_order_history` shows
+   it filled, place the SL-M stop-loss the ticket printed (its own card).
 5. Record what happened: `ticket.py result --index N --status placed
-   --broker-id <id> --filled-qty Q --filled-price P` (the fill from the
-   response or `get_open_position`), or `--status denied`, or `--status failed`
-   with `--note`. A failed order is not retried without a new check and a new yes.
-   The log keeps the entry's max loss for trader-risk's daily limit.
+   --broker-id <order id> --filled-qty Q --filled-price P`, or `--status
+   paper`, `--status denied`, or `--status failed` with `--note`. A failed
+   order is not retried without a new check and a new yes. The log keeps the
+   entry's max loss for trader-risk's daily limit.
 
 ## Steps: while it is open, and out by the close
 
 - trader-alerts watches the stop, the target and the flat-by time
-  (`alerts.py add --from-plan`). The bracket's own orders do the stopping.
-- When the stop-loss or the take-profit fills, record it:
-  `ticket.py fill --symbol TSLA --side sell --qty 8 --price 358.32`.
-- By `flat_by` (15:55 New York), anything still open gets closed:
-  1. Ask Alpaca how many shares are held: `get_open_position` (read only).
-  2. `ticket.py flatten --symbol TSLA --qty 8` writes a market sell for those
-     shares to `trader/orders.json`.
+  (`alerts.py add --from-plan`). The SL-M order does the stopping.
+- When the stop-loss fills, record it: `ticket.py fill --symbol SYMBOL --side
+  sell --qty Q --price P`.
+- When the target rings, or by `flat_by` (3:10 PM IST), anything still open
+  gets closed:
+  1. Ask Kite how many shares are held: `get_positions` (read only).
+  2. `ticket.py flatten --symbol SYMBOL --qty Q` writes a market sell (MIS)
+     for those shares to `trader/orders.json`.
   3. `/trader-risk`. A sell that only closes what the user holds is never
      blocked by the daily limits or the entry window.
   4. `ticket.py show`, then the user's yes for that one order, as above.
-  5. The bracket's stop-loss and take-profit still hold those shares, so
-     Alpaca rejects a new sell until they are canceled: `get_orders` (status
-     open, nested true) shows them; `cancel_order_by_id` each one (Needs
-     approval). Then `place_stock_order` with the ticket, then `result`.
+  5. Cancel the resting SL-M first (`get_orders` shows it; `cancel_order`,
+     Needs approval), or both sells could fill. Then `place_order` with the
+     ticket, then `result`.
 
-## Example: the reel
+## Example: the reel, on the NSE clock
+
+The repo's test fixture (the reel's TSLA plan on the NSE clock, labelled in
+rupees; TSLA is not an NSE stock, the fixture only checks the logic). Paper
+mode, at 10:00 AM:
 
 ```
-ORDER 1 of 1, PAPER account, Alpaca
-  BUY 8 TSLA, market, good for today
-  stop-loss 358.32
-  take-profit 370.04
-  max loss about $46.88 if the stop fills at 358.32 (it can fill worse in a fast market)
-  why: opening-range breakout on TSLA: 8 shares, bound by your $50 max loss per trade (8 x 5.86 = $46.88 at the stop)
+ORDER 1 of 1, PAPER (nothing is sent to the broker), Zerodha (Kite)
+  BUY 7 TSLA on NSE, intraday (MIS), market, good for today
+  stop-loss 358.30 (an SL-M order, placed as soon as the buy fills)
+  target 370.10 (an alert, not an order: Kite has no OCO for intraday)
+  max loss about Rs 43.84 if the stop fills at 358.30, charges included (it can fill worse in a fast market)
   READY: trader-risk PASS, waiting for your yes
-  Claude will call place_stock_order with exactly:
-    {"symbol": "TSLA", "side": "buy", "qty": "8", "type": "market", "time_in_force": "day",
-     "order_class": "bracket", "take_profit_limit_price": "370.04", "stop_loss_stop_price": "358.32"}
+  Paper: the call Claude would make, place_order (Kite MCP) with exactly:
+    {"variety": "regular", "exchange": "NSE", "tradingsymbol": "TSLA", "transaction_type": "BUY",
+     "quantity": 7, "product": "MIS", "order_type": "MARKET", "validity": "DAY", "tag": "dts"}
+  then, once the entry has filled, the stop-loss:
+    {"variety": "regular", "exchange": "NSE", "tradingsymbol": "TSLA", "transaction_type": "SELL",
+     "quantity": 7, "product": "MIS", "order_type": "SL-M", "trigger_price": 358.3,
+     "validity": "DAY", "tag": "dts-stop"}
 ```
 
-The user replies "yes". Claude records it, calls `place_stock_order`, and the
-card reads "Claude wants to use Place stock order" with that JSON and two
-buttons: Allow once, Deny. Allow once sends it to the paper account. The
-`why` and the plan stay in the file; they are never sent.
+The user replies "yes". In paper mode Claude records the yes and the paper
+fill (`result --index 1 --status paper --filled-qty 7 --filled-price
+364.20`) and calls nothing. Live, Claude would call `place_order`, and the
+card would show that JSON with two buttons: Allow once, Deny. The `why` and
+the plan stay in the file; they are never sent.
 
 ## What it never does
 
 - Never places an order without all three gates, and never two orders on one yes.
+- Never calls `place_order` while `"paper"` is true.
 - Never places orders from a scheduled or background task: nobody is there to say yes.
-- Never asks for, reads, stores or repeats API keys or passwords.
-- Never switches `ALPACA_PAPER_TRADE` or `"paper"` to live. The user does that themselves.
-- Never calls `close_all_positions`, `cancel_all_orders`, option or crypto order tools on its own.
+- Never asks for, reads, stores or repeats API keys, secrets, access tokens, passwords or TOTP codes.
+- Never switches `"paper"` to false. The user does that themselves.
+- Never places GTT, F&O (NFO) or CNC-to-MIS conversion orders on its own.
 - Never promises a fill price: a market order and a stop fill at whatever the market gives.
 
 ## Safety
 
 - Education and tooling, not financial advice. A PASS is a rules check, not a recommendation.
-- Paper trading by default (`"paper": true`). Going live is the user's own decision, in their own config.
+- Paper trading by default (`"paper": true`). Zerodha has no paper account, so in paper mode nothing
+  is sent to Kite: the ticket is recorded as a paper fill. Going live is the user's own decision, in
+  their own config.
 - Nothing in this pack places an order except trader-broker, and only when all three hold: trader-risk
   passed that exact order today, the user typed an explicit yes for that one order in the chat, and the
-  user clicked Allow once on Claude's own card because the order tool is set to "Needs approval"
+  user clicked Allow once on Claude's own card because the Kite order tool is set to "Needs approval"
   (Customize > Connectors > tool permissions). Never set an order tool to "Always allow".
-- No options, margin, short selling or leverage unless the config allows it and the user confirms.
-- Broker keys live in environment variables or the Claude Desktop config, never in the chat.
+- No F&O, margin (MTF), short selling or leverage unless the config allows it and the user confirms.
+  Intraday (MIS) positions are planned flat by 3:10 PM, before Zerodha squares them off at 3:25 PM.
+- Kite API keys and access tokens live in environment variables or the Claude Desktop config, never in
+  the chat.
+- SEBI's July 2024 study: 7 in 10 individual intraday traders in the cash segment lost money in FY23.
